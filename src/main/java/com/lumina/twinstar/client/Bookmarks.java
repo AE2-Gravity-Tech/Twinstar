@@ -21,21 +21,39 @@ public final class Bookmarks {
     private Bookmarks() {
     }
 
+    // Each side is checked on its own: a JEI whose classes do not match (a linkage error) must not hide a working EMI.
     private static boolean jeiReady() {
-        return !jeiBroken && ModList.get().isLoaded("jei") && JeiBookmarks.ready();
+        if (jeiBroken || !ModList.get().isLoaded("jei"))
+            return false;
+        try {
+            return JeiBookmarks.ready();
+        } catch (LinkageError | RuntimeException e) {
+            jeiBroken = true;
+            Twinstar.LOGGER.warn("[雙星] JEI 書籤介面不可用（這個版本的 JEI 沒有預期的書籤介面）：{}", e.toString());
+            return false;
+        }
     }
 
     private static boolean emiReady() {
-        return !emiBroken && ModList.get().isLoaded("emi") && EmiBookmarks.ready();
+        if (emiBroken || !ModList.get().isLoaded("emi"))
+            return false;
+        try {
+            return EmiBookmarks.ready();
+        } catch (LinkageError | RuntimeException e) {
+            emiBroken = true;
+            Twinstar.LOGGER.warn("[雙星] EMI 最愛介面不可用（這個版本的 EMI 沒有預期的介面）：{}", e.toString());
+            return false;
+        }
     }
 
     /** True when at least one of JEI / EMI is loaded and able to take a bookmark. */
     public static boolean available() {
-        try {
-            return jeiReady() || emiReady();
-        } catch (LinkageError | RuntimeException e) {
-            return false;
-        }
+        boolean jei = jeiReady();
+        boolean emi = emiReady();
+        if (!jei && !emi)
+            Twinstar.LOGGER.info("[雙星] 無法收藏：JEI 已載入={} 準備好={}；EMI 已載入={} 準備好={}",
+                    ModList.get().isLoaded("jei"), jei, ModList.get().isLoaded("emi"), emi);
+        return jei || emi;
     }
 
     /**

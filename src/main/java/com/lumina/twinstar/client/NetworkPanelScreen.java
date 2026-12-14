@@ -7,6 +7,7 @@ import com.lumina.twinstar.client.ui.PanelWidgets;
 import com.lumina.twinstar.client.ui.PixelIcon;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
@@ -106,8 +107,13 @@ abstract class NetworkPanelScreen extends Screen {
         g.pose().pushPose();
         g.pose().translate(0, 0, modal ? 400 : 0);
         // not super.render: on newer versions that draws the background again over the panel
-        for (var widget : renderables)
+        for (var widget : renderables) {
+            // input method blockers (IMBlocker) only look at a box when told through its setters, and the pages also write
+            // EditBox.visible directly; repeating it every frame keeps them able to type Chinese
+            if (widget instanceof EditBox box)
+                box.setVisible(box.visible);
             widget.render(g, mouseX, mouseY, partialTick);
+        }
         g.pose().popPose();
         if (tip != null)
             g.renderComponentTooltip(font, tip, mouseX, mouseY);

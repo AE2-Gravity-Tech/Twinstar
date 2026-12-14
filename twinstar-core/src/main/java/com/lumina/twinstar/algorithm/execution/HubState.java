@@ -18,6 +18,7 @@ import com.lumina.bridge.Face;
 import com.lumina.bridge.Place;
 import com.lumina.twinstar.port.World;
 import com.lumina.twinstar.metrics.Alloc;
+import com.lumina.twinstar.metrics.DispatchMeter;
 import com.lumina.twinstar.metrics.HubReport;
 import com.lumina.twinstar.metrics.TickMeter;
 import org.jetbrains.annotations.Nullable;
@@ -48,6 +49,8 @@ public final class HubState {
     final List<Job> jobs = new ArrayList<>();
     /** returns waiting inside the hub; other devices on the network cannot take them */
     final AmountMap pool = new AmountMap();
+    /** Sum across jobs, before subtracting returns waiting in the pool. Rebuilt on restore. */
+    private final AmountMap expected = new AmountMap();
     Amount used = Amount.ZERO;
     private final Map<WindowKey, Window> windows = new LinkedHashMap<>();
     /** The same windows by pattern: what an insertion or the stuck check wants is the windows of one pattern, not all of them. */
@@ -56,6 +59,16 @@ public final class HubState {
     long nextJobId = 1;
     /** the engine's detailed log (/twinstar debug), or null */
     private @Nullable Consumer<String> debug;
+    private @Nullable DispatchMeter dispatchMeter;
+
+    public void setDispatchMeter(@Nullable DispatchMeter meter) {
+        dispatchMeter = meter;
+    }
+
+    public @Nullable DispatchMeter dispatchMeter() {
+        return dispatchMeter;
+    }
+
 
     /** Told of each job that is done (not cancelled), once. */
     private @Nullable Consumer<Job> onDone;
@@ -95,7 +108,7 @@ public final class HubState {
      * Machines are rough (a fixed size per machine and per entry).
      */
     public long sharedBytes() {
-        long b = Mem.obj(120) + pool.memoryBytes() + used.memoryBytes() + Mem.arrayList(jobs.size());
+        long b = Mem.obj(124) + pool.memoryBytes() + expected.memoryBytes() + used.memoryBytes() + Mem.arrayList(jobs.size());
         b += Mem.hashMap(windows.size()) + windows.size() * 8L;
         for (Window w : windows.values())
             b += w.memoryBytes() + Mem.obj(8);
@@ -137,17 +150,11 @@ public final class HubState {
 
     /** For AE2's isRequesting / getRequestedAmount: what jobs still expect minus what already waits in the pool. */
     public Amount requestedAmount(int item) {
-        Amount sum = Amount.ZERO;
-        for (Job j : jobs)
-            sum = sum.add(j.outstanding.get(item));
-        return sum.sub(pool.get(item)).clampNonNegative();
+        return expected.get(item).sub(pool.get(item)).clampNonNegative();
     }
 
     public boolean isRequestingAny() {
-        for (Job j : jobs)
-            if (!j.outstanding.isEmpty())
-                return true;
-        return false;
+        return !expected.isEmpty();
     }
 
     // ───────────────────────────── submit ─────────────────────────────
@@ -276,6 +283,7 @@ public final class HubState {
         used = used.add(job.occupancy);
         nextJobId = Math.max(nextJobId, job.id + 1);
         job.lastProgress = nowNanos;
+        job.outstanding.forEach(expected::add);
         for (int item : job.outstanding.keys())
             job.outstandingSince.put(item, nowNanos);
         for (Task t : job.tasks)
@@ -353,6 +361,7 @@ public final class HubState {
     public void forgetAll() {
         jobs.clear();
         pool.clear();
+        expected.clear();
         used = Amount.ZERO;
         machines.clear();
         lostAt.clear();
@@ -369,15 +378,22 @@ public final class HubState {
         long a0 = Alloc.threadBytes();
         boolean active = !jobs.isEmpty();
         tick(env);
-        tickMeter.record(active, System.nanoTime() - t0, Alloc.since(a0), System.nanoTime());
+        long bytes = Alloc.since(a0);
+        long now = System.nanoTime();
+        tickMeter.record(active, now - t0, bytes, now);
+        if (dispatchMeter != null && active)
+            dispatchMeter.tick(jobs.isEmpty(), bytes, t0, now);
         if (active && jobs.isEmpty())
             idleResidual = sharedBytes();       // the last job is gone: what the hub still holds should be small
     }
 
     private void tick(ExecutionEnv env) {
         envNow = env;
+        long before = dispatchMeter == null || jobs.isEmpty() ? -1 : Alloc.threadBytes();
         syncMachines(env);
         machineTick(env);
+        if (dispatchMeter != null && before >= 0)
+            dispatchMeter.machines(Alloc.since(before));
         flushUnclaimedPool(env);
         if (jobs.isEmpty())
             return;
@@ -413,10 +429,7 @@ public final class HubState {
     /** Returns no job waits for any more (their job ended, or was not read back): into network storage. */
     private void flushUnclaimedPool(ExecutionEnv env) {
         for (int item : pool.keys()) {
-            Amount wanted = Amount.ZERO;
-            for (Job j : jobs)
-                wanted = wanted.add(j.outstanding.get(item));
-            Amount over = pool.get(item).sub(wanted);
+            Amount over = pool.get(item).sub(expected.get(item));
             if (over.signum() > 0)
                 pool.sub(item, insertAll(env, item, over));
         }
@@ -427,10 +440,9 @@ public final class HubState {
         Amount p = env.parallelism();
         deliverFinals(job, env);
         // tasks that had their materials but no free machine or power last tick try again now
-        List<Task> again = new ArrayList<>(job.retry);
-        job.retry.clear();
-        for (Task t : again)
+        for (Task t : job.retry)
             checkReady(job, t);
+        job.retry.clear();
         while (!job.ready.isEmpty() && (p == null || p.signum() > 0) && System.nanoTime() < deadline) {
             Task t = job.ready.poll();
             t.queued = false;
@@ -459,7 +471,8 @@ public final class HubState {
             Amount unpowered = n;
             n = energyCap(pat, n, env);
             if (n.signum() <= 0) {
-                noteTask(t, pat, "能量不足，每次要 " + pat.energyPerRun.toDoubleSaturated() + " AE");
+                if (debug != null)
+                    noteTask(t, pat, "能量不足，每次要 " + pat.energyPerRun.toDoubleSaturated() + " AE");
                 retryNextTick(job, t);     // no power right now
                 continue;
             }
@@ -467,7 +480,8 @@ public final class HubState {
                 drawLazily(job, pat, n, env);
                 n = n.min(supportable(job, t, pat, false));
                 if (n.signum() <= 0) {
-                    noteTask(t, pat, "無限來源沒拿到：" + lazyStatus(job, pat, env));
+                    if (debug != null)
+                        noteTask(t, pat, "無限來源沒拿到：" + lazyStatus(job, pat, env));
                     retryNextTick(job, t); // the infinite source did not deliver this tick
                     continue;
                 }
@@ -479,9 +493,12 @@ public final class HubState {
                 }
             } else {
                 Amount asked = n;
+                long beforeDispatch = dispatchMeter == null ? 0 : Alloc.threadBytes();
                 long dispatchStart = System.nanoTime();
                 n = pat.where == PatternLocation.HUB_MACHINE ? dispatchMachines(job, t, pat, n, env)
                         : dispatchEven(job, t, pat, n, env, deadline);
+                if (dispatchMeter != null)
+                    dispatchMeter.dispatch(pat.where == PatternLocation.HUB_MACHINE, Alloc.since(beforeDispatch));
                 // a dispatch of tens of thousands of runs can take longer than the whole tick budget: the tasks behind it
                 // would never be reached, so it goes last next tick (and is not asked again in this one)
                 t.heavy = System.nanoTime() - dispatchStart > env.tickBudgetNanos();
@@ -958,7 +975,7 @@ public final class HubState {
      * Stops at {@code deadline} with what it has sent (at least one run): a machine may take long to accept a push,
      * and thousands of runs in one go would hold the server for seconds. The rest goes next tick.
      */
-    private Amount dispatchEven(Job job, Task t, Pattern pat, Amount n, ExecutionEnv env, long deadline) {
+    Amount dispatchEven(Job job, Task t, Pattern pat, Amount n, ExecutionEnv env, long deadline) {
         Object details = pat.source();
         if (details == null)
             return Amount.ZERO;
@@ -970,6 +987,7 @@ public final class HubState {
         long sent = 0;
         // several runs in one push, where the place takes that: only for patterns that merely use up their inputs
         boolean batch = canBatch(pat);
+        FixedInputs fixed = batch ? fixedInputs(job, pat, env.index()) : null;
         for (List<PatternSite> group : groups.highestFirst()) {
             List<PatternSite> open = new ArrayList<>(group);
             while (sent < want && !open.isEmpty()) {
@@ -999,23 +1017,42 @@ public final class HubState {
                             break;
                         }
                         long take = most > 1 ? Math.min(Math.min(most, k - pushed), w.batchLimit) : 1;
-                        List<@Nullable Map<Key, Long>> inputs = extractInputs(job, pat, env, null, take);
-                        while (inputs == null && take > 1) {    // the job has not that many runs of materials: fewer
-                            take /= 2;
-                            inputs = extractInputs(job, pat, env, null, take);
+                        boolean accepted;
+                        if (fixed != null) {
+                            while (!fixed.reserve(job, pat, take)) {
+                                if (take == 1) {
+                                    outOfStock = true;
+                                    break;
+                                }
+                                take /= 2;
+                            }
+                            if (outOfStock)
+                                break;
+                            accepted = prov.pushFixed(details, fixed.keys, fixed.amounts, take);
+                            if (accepted)
+                                fixed.releaseCapacity(this, job, pat);
+                            else
+                                fixed.restore(job, pat, fixed.keys.length);
+                        } else {
+                            var inputs = extractInputs(job, pat, env, null, take);
+                            while (inputs == null && take > 1) {
+                                take /= 2;
+                                inputs = extractInputs(job, pat, env, null, take);
+                            }
+                            if (inputs == null) {
+                                outOfStock = true;
+                                break;
+                            }
+                            accepted = prov.push(details, inputs, take);
+                            if (!accepted) {
+                                giveBackStandIns(job, pat, inputs, env);
+                                returnInputs(job, inputs, env);
+                            }
                         }
-                        if (inputs == null) {
-                            outOfStock = true;
-                            break;
-                        }
-                        boolean accepted = prov.push(details, inputs, take);
                         if (most > 1)
                             w.onBatchResult(take, accepted);
-                        if (!accepted) {
-                            giveBackStandIns(job, pat, inputs, env);
-                            returnInputs(job, inputs, env);     // a smaller batch is tried next tick
+                        if (!accepted)
                             break;
-                        }
                         pushed += take;
                     }
                     // cut short by time, the push tells nothing about the machine: its window stays
@@ -1041,6 +1078,55 @@ public final class HubState {
                 break;
         }
         return Amount.of(sent);
+    }
+
+    /** Stable slot keys and a short undo log, local to this dispatch even if a provider re-enters. */
+    private static @Nullable FixedInputs fixedInputs(Job job, Pattern pat, KeyIndex index) {
+        Key[] keys = new Key[pat.inputCount()];
+        for (int s = 0; s < keys.length; s++) {
+            int item = pat.inputItem(s);
+            if ((pat.allowSubst && pat.alternativeCount(s) > 0) || isVirtual(job, item)
+                    || pat.inputAmount(s).signum() <= 0)
+                return null;
+            keys[s] = index.key(item);
+            if (keys[s] == null)
+                return null;
+        }
+        return new FixedInputs(keys, new long[keys.length]);
+    }
+
+    private record FixedInputs(Key[] keys, long[] amounts) {
+        boolean reserve(Job job, Pattern pat, long runs) {
+            for (int s = 0; s < keys.length; s++) {
+                long unit = pat.inputAmount(s).longValue();
+                int item = pat.inputItem(s);
+                if (runs > Long.MAX_VALUE / unit || !job.inventory.trySubtract(item, unit * runs)) {
+                    restore(job, pat, s);
+                    return false;
+                }
+                amounts[s] = unit * runs;
+            }
+            return true;
+        }
+
+        void restore(Job job, Pattern pat, int count) {
+            for (int s = 0; s < count; s++)
+                job.inventory.add(pat.inputItem(s), Amount.of(amounts[s]));
+        }
+
+        void releaseCapacity(HubState hub, Job job, Pattern pat) {
+            long bytes = 0;
+            for (int s = 0; s < keys.length; s++) {
+                int item = pat.inputItem(s);
+                int apb = job.snap.units().amountPerByte(item);
+                if ((apb == 8 || apb <= 0) && amounts[s] <= Long.MAX_VALUE - bytes)
+                    bytes += amounts[s];
+                else
+                    hub.releaseItems(job, item, Amount.of(amounts[s]));
+            }
+            if (bytes > 0)
+                hub.release(job, Amount.of(bytes));
+        }
     }
 
     private Window windowOf(PatternSite provider, int pattern) {
@@ -1248,10 +1334,16 @@ public final class HubState {
         return false;
     }
 
-    private static void expect(Job job, int item, Amount a, long now) {
+    private void expect(Job job, int item, Amount a, long now) {
         if (!job.outstanding.contains(item))
             job.outstandingSince.put(item, now);
         job.outstanding.add(item, a);
+        expected.add(item, a);
+    }
+
+    private void stopExpecting(Job job, int item, Amount amount) {
+        job.outstanding.sub(item, amount);
+        expected.sub(item, amount);
     }
 
     // ───────────────────────────── returns ─────────────────────────────
@@ -1276,13 +1368,15 @@ public final class HubState {
 
     /** The job takes what it expects from the pool (jobs take turns: the tick's rotation order). */
     private void pullReturns(Job job, ExecutionEnv env) {
+        if (pool.isEmpty())
+            return;
         for (int item : job.outstanding.keys()) {
             Amount got = pool.get(item).min(job.outstanding.get(item));
             if (got.signum() <= 0)
                 continue;
             pool.sub(item, got);
             job.lastProgress = env.nowNanos();
-            job.outstanding.sub(item, got);
+            stopExpecting(job, item, got);
             job.inventory.add(item, got);
             job.stuck.remove(item);
             if (job.outstanding.contains(item))
@@ -1385,6 +1479,7 @@ public final class HubState {
     public void cancel(Job job, ExecutionEnv env) {
         job.cancelled = true;
         job.shortage.clear();
+        job.outstanding.forEach(expected::sub);
         job.outstanding.clear();
         job.outstandingSince.clear();
         returnInventory(job, env);
@@ -1728,7 +1823,7 @@ public final class HubState {
             for (int o = 0; o < pat.outputCount(); o++)
                 if (!pat.isDispatchDone(o)) {
                     int item = pat.outputItem(o);
-                    job.outstanding.sub(item, pat.outputAmount(o).mul(e.getValue()).min(job.outstanding.get(item)));
+                    stopExpecting(job, item, pat.outputAmount(o).mul(e.getValue()).min(job.outstanding.get(item)));
                 }
             job.machineLost.add(e.getKey().pattern(), e.getValue());
             if (at != null)
@@ -2674,10 +2769,12 @@ public final class HubState {
                 continue;   // nothing has come back since the last run
             free.add(m);
         }
-        lastDispatchNote = all.size() + " 台機器都在餵料或阻擋中";
+        if (debug != null)
+            lastDispatchNote = all.size() + " 台機器都在餵料或阻擋中";
         if (free.isEmpty())
             return Amount.ZERO;
-        lastDispatchNote = all.size() + " 台機器、" + free.size() + " 台空著";
+        if (debug != null)
+            lastDispatchNote = all.size() + " 台機器、" + free.size() + " 台空著";
         long want = n.saturatedLong();
         long sent = 0;
         int k = free.size();
@@ -2699,7 +2796,8 @@ public final class HubState {
                         size = Math.max(1, take / 2);
                         continue;
                     }
-                    lastDispatchNote += "，訂單裡的材料不夠了";
+                    if (debug != null)
+                        lastDispatchNote += "，訂單裡的材料不夠了";
                     return Amount.of(sent);     // out of materials
                 }
                 sent += take;
@@ -2708,7 +2806,8 @@ public final class HubState {
                 if (level != null)
                     feed(m, level, m.access.getMachinePos());
                 if (m.feed != null) {
-                    lastDispatchNote += "，機器放不下：" + leftOf(m.feed, level, m.access.getMachinePos(), debug != null);
+                    if (debug != null)
+                        lastDispatchNote += "，機器放不下：" + leftOf(m.feed, level, m.access.getMachinePos(), true);
                     break;                      // the machine takes the rest over the next ticks
                 }
                 if (batch)

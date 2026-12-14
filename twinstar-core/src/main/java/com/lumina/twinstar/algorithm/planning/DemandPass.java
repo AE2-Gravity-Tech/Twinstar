@@ -24,7 +24,6 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.Set;
 
 /**
@@ -71,7 +70,30 @@ public final class DemandPass {
      * (the bucket of a water bucket, back from what the water bucket makes) cannot serve the steps
      * that pattern waits for: it is there only after the pattern has run.
      */
-    final Map<Integer, AmountMap> lots;
+    private final Map<Integer, AmountMap> lots = new HashMap<>();
+    private final @Nullable DemandPass parent;
+
+    private @Nullable AmountMap lot(int item) {
+        AmountMap local = lots.get(item);
+        if (local == null && parent != null) {
+            AmountMap source = parent.lot(item);
+            if (source != null) {
+                local = source.copy();
+                lots.put(item, local);
+            }
+        }
+        return local;
+    }
+
+    private AmountMap writableLot(int item) {
+        AmountMap local = lot(item);
+        if (local == null) {
+            local = new AmountMap();
+            lots.put(item, local);
+        }
+        return local;
+    }
+
     /**
      * Items used again through a loop, counted over the whole order (an item reopens with small
      * extra demand; the seed is for the whole loop, not per reopening): the seed planned so far, the
@@ -88,10 +110,10 @@ public final class DemandPass {
     private Map<Long, Boolean> upstreamMemo = new HashMap<>();
     public final AmountArray need;
     public final AmountArray done;
-    final AmountArray hold;             // catalysts / containers: max over all uses
+    final AmountArray.Working hold;             // catalysts / containers: max over all uses
     final AmountArray substNeed;        // part of need[y] coming from slots that allow substitution
     final Map<Integer, LinkedHashSet<Integer>> substAlternatives = new HashMap<>();
-    final BitSet[] ctx;                 // per item: back-edge forbidden list (union of all sources)
+    private final Map<Integer, BitSet> ctx = new HashMap<>();  // per item: back-edge forbidden list (union of all sources)
 
     public final AmountMap patternTimes = new AmountMap();
     public final AmountMap pulled = new AmountMap();
@@ -111,7 +133,8 @@ public final class DemandPass {
     final Map<Integer, AmountMap> loopSeeds = new HashMap<>();
     /** slot's own item → substitute taken from storage in its place → how much */
     private final Map<Integer, AmountMap> standIns = new HashMap<>();
-    private final PriorityQueue<Integer> queue;
+    private int[] queue = new int[16];
+    private int queued;
     private final BitSet inQueue = new BitSet();
     private final Map<Long, Boolean> closureMemo = new HashMap<>();
     private final Map<Long, Boolean> boostMemo = new HashMap<>();
@@ -121,7 +144,7 @@ public final class DemandPass {
     private int pops;
     private final int popLimit;
 
-    DemandPass(Snapshot snap, StockSnapshot stock, AmountArray avail, AmountArray ledger, Map<Integer, AmountMap> lots,
+    DemandPass(Snapshot snap, StockSnapshot stock, @Nullable DemandPass parent,
                Overlay overlay, Deadline dl, boolean policyOnly, Map<Integer, List<Split>> forced, int forcedFirstItem,
                int forcedFirstPattern) {
         this.snap = snap;
@@ -133,23 +156,19 @@ public final class DemandPass {
         this.forcedFirstItem = forcedFirstItem;
         this.forcedFirstPattern = forcedFirstPattern;
         int n = Math.max(snap.itemCount(), stock.size());
-        this.avail = avail.size() >= n ? avail : avail.resized(n);
-        this.ledger = ledger.size() >= n ? ledger : ledger.resized(n);
-        this.lots = lots;
-        this.need = new AmountArray(n);
-        this.done = new AmountArray(n);
-        this.hold = new AmountArray(n);
-        this.substNeed = new AmountArray(n);
-        this.ctx = new BitSet[n];
-        // max-heap by level; same level by id so equal inputs always give equal plans
-        this.queue = new PriorityQueue<>(Comparator.<Integer>comparingInt(i -> -snap.level(i)).thenComparingInt(i -> i));
+        this.parent = parent;
+        this.avail = parent == null ? stock.workingStock(n) : new AmountArray.Working(n, parent.avail);
+        this.ledger = new AmountArray.Working(n, parent == null ? null : parent.ledger);
+        this.need = new AmountArray.Working(n);
+        this.done = new AmountArray.Working(n);
+        this.hold = new AmountArray.Working(n);
+        this.substNeed = new AmountArray.Working(n);
         this.popLimit = 64 * (n + snap.patternCount() + 16);
     }
 
     /** A fresh pass over the whole order. */
     static DemandPass start(Snapshot snap, StockSnapshot stock, Overlay overlay, Deadline dl, Map<Integer, List<Split>> forced) {
-        int n = Math.max(snap.itemCount(), stock.size());
-        return new DemandPass(snap, stock, stock.copyStock(n), new AmountArray(n), new HashMap<>(), overlay, dl, false, forced, -1, -1);
+        return new DemandPass(snap, stock, null, overlay, dl, false, forced, -1, -1);
     }
 
     /**
@@ -157,11 +176,9 @@ public final class DemandPass {
      * with {@code p} first and the policy below. True if nothing is missing.
      */
     public boolean trial(int x, Amount n, int p) {
-        Map<Integer, AmountMap> lotsCopy = new HashMap<>();
-        lots.forEach((item, byPattern) -> lotsCopy.put(item, byPattern.copy()));
-        DemandPass t = new DemandPass(snap, stock, avail.copy(), ledger.copy(), lotsCopy, overlay, dl, true, Map.of(), x, p);
+        DemandPass t = new DemandPass(snap, stock, this, overlay, dl, true, Map.of(), x, p);
         t.upstreamMemo = upstreamMemo;
-        t.push(x, n, ctx[x]);
+        t.push(x, n, ctx.get(x));
         try {
             t.run();
         } catch (TrialStopped e) {
@@ -191,17 +208,15 @@ public final class DemandPass {
     }
 
     private DemandPass trialPass(List<Split> prior, int x, Amount n, int p, Deadline deadline) {
-        Map<Integer, AmountMap> lotsCopy = new HashMap<>();
-        lots.forEach((item, byPattern) -> lotsCopy.put(item, byPattern.copy()));
         List<Split> all = new ArrayList<>(prior);
         all.add(whole(p, x, n));
         Amount total = n;
         for (Split sp : prior)
             total = total.add(sp.used());
-        DemandPass t = new DemandPass(snap, stock, avail.copy(), ledger.copy(), lotsCopy, overlay, deadline, false,
+        DemandPass t = new DemandPass(snap, stock, this, overlay, deadline, false,
                 Map.of(x, all), -1, -1);
         t.upstreamMemo = upstreamMemo;
-        t.push(x, total, ctx[x]);
+        t.push(x, total, ctx.get(x));
         return t;
     }
 
@@ -257,26 +272,57 @@ public final class DemandPass {
             return;
         need.add(y, q);
         if (ctx2 != null && !ctx2.isEmpty()) {
-            if (ctx[y] == null)
-                ctx[y] = (BitSet) ctx2.clone();
-            else
-                ctx[y].or(ctx2);    // the union only gets stricter, still never loops back
+            ctx.computeIfAbsent(y, ignored -> new BitSet()).or(ctx2);    // the union only gets stricter, still never loops back
         }
         if (!inQueue.get(y)) {
             inQueue.set(y);
-            queue.add(y);
+            if (queued == queue.length)
+                queue = Arrays.copyOf(queue, queued * 2);
+            int i = queued++;
+            while (i > 0) {
+                int up = (i - 1) >>> 1;
+                if (!before(y, queue[up]))
+                    break;
+                queue[i] = queue[up];
+                i = up;
+            }
+            queue[i] = y;
         }
     }
 
+    /** Highest level first, then lowest id, without boxing each item on every reopening. */
+    private boolean before(int a, int b) {
+        int left = snap.level(a);
+        int right = snap.level(b);
+        return left == right ? a < b : left > right;
+    }
+
+    private int poll() {
+        int first = queue[0];
+        int last = queue[--queued];
+        int i = 0;
+        while (i < queued / 2) {
+            int child = 2 * i + 1;
+            if (child + 1 < queued && before(queue[child + 1], queue[child]))
+                child++;
+            if (!before(queue[child], last))
+                break;
+            queue[i] = queue[child];
+            i = child;
+        }
+        queue[i] = last;
+        inQueue.clear(first);
+        return first;
+    }
+
     void run() {
-        while (!queue.isEmpty()) {
+        while (queued > 0) {
             dl.checkHard();
             if ((policyOnly || nested) && dl.softPassed())
                 throw TrialStopped.INSTANCE;
             if (nested && !missing.isEmpty())
                 throw TrialStopped.INSTANCE;    // a leftover trial fails at its first shortage
-            int x = queue.poll();
-            inQueue.clear(x);
+            int x = poll();
             if (++pops > popLimit) {
                 // safety net; should never trigger: report what is left as missing instead of hanging
                 Amount left = need.get(x).sub(done.get(x));
@@ -425,7 +471,7 @@ public final class DemandPass {
      * is left to {@link #recycle}.
      */
     private Amount takeLedger(int x, Amount d) {
-        AmountMap byPattern = lots.get(x);
+        AmountMap byPattern = lot(x);
         Amount tagged = byPattern == null ? Amount.ZERO : byPattern.total();
         Amount taken = ledger.get(x).sub(tagged).min(d).clampNonNegative();
         if (byPattern != null)
@@ -452,7 +498,7 @@ public final class DemandPass {
      * grows by. Returns the part of {@code d} the loop serves; the seed is found like any demand.
      */
     private Amount recycle(int x, Amount d) {
-        AmountMap byPattern = lots.get(x);
+        AmountMap byPattern = lot(x);
         if (byPattern == null || d.signum() <= 0)
             return Amount.ZERO;
         List<Integer> back = new ArrayList<>();
@@ -496,7 +542,7 @@ public final class DemandPass {
      * wait for the pattern too (the seed of a loop is made outside it, as for policy cycles).
      */
     private int[] withoutGivers(int x, int[] routes) {
-        AmountMap byPattern = lots.get(x);
+        AmountMap byPattern = lot(x);
         Set<Integer> givers = recycleFrom.get(x);
         if ((byPattern == null || byPattern.isEmpty()) && givers == null)
             return routes;
@@ -553,7 +599,7 @@ public final class DemandPass {
      * patterns of the design), falling back to a direct check of their inputs.
      */
     int[] routes(int x) {
-        return routes(x, ctx[x]);
+        return routes(x, ctx.get(x));
     }
 
     /** The producers of {@code x} this order may use (not {@link Overlay#disabled}). */
@@ -749,7 +795,7 @@ public final class DemandPass {
 
     /** Runs pattern p {@code runs} times for x; {@code used} of the outputs serves x, the rest goes to the ledger. */
     void fire(int p, Amount runs, int x, Amount used) {
-        fire(p, runs, x, used, ctx[x]);
+        fire(p, runs, x, used, ctx.get(x));
     }
 
     private void fire(int p, Amount runs, int x, Amount used, @Nullable BitSet cx) {
@@ -758,10 +804,10 @@ public final class DemandPass {
         for (int o = 0; o < pat.outputCount(); o++) {
             Amount made = pat.outputAmount(o).mul(runs);
             ledger.add(pat.outputItem(o), made);
-            lots.computeIfAbsent(pat.outputItem(o), k -> new AmountMap()).add(p, made);
+            writableLot(pat.outputItem(o)).add(p, made);
         }
         ledger.sub(x, used);
-        lots.get(x).sub(p, used);
+        writableLot(x).sub(p, used);
         for (int s = 0; s < pat.inputCount(); s++) {
             int y = pat.inputItem(s);
             Amount q = inputDemand(pat, s, runs, y);
@@ -773,13 +819,9 @@ public final class DemandPass {
                 for (int j = 0; j < pat.alternativeCount(s); j++)
                     alts.add(pat.alternative(s, j));
             }
-            BitSet ctx2 = cx;
-            if (snap.level(y) >= snap.level(x)) {
-                // back edge: the forbidden list grows downwards
-                ctx2 = cx == null ? new BitSet() : (BitSet) cx.clone();
-                ctx2.set(x);
-            }
-            push(y, q, ctx2);
+            push(y, q, cx);
+            if (snap.level(y) >= snap.level(x))
+                ctx.computeIfAbsent(y, ignored -> new BitSet()).set(x);
         }
     }
 
@@ -827,10 +869,10 @@ public final class DemandPass {
             demand[i] = d.clampNonNegative();
             if (demand[i].signum() > 0)
                 any = true;
-            if (ctx[m] != null) {
+            if (ctx.get(m) != null) {
                 if (cx == null)
                     cx = new BitSet();
-                cx.or(ctx[m]);
+                cx.or(ctx.get(m));
             }
         }
         // a member the stock of another member can make without a round of the loop (crush the
@@ -904,13 +946,12 @@ public final class DemandPass {
                     continue;
                 }
                 Amount q = inputDemand(pat, slot, runs[j], y);
-                BitSet ctx2 = cx;
-                if (snap.level(y) >= snap.level(anchor)) {
-                    ctx2 = cx == null ? new BitSet() : (BitSet) cx.clone();
+                push(y, q, cx);
+                if (q.signum() > 0 && snap.level(y) >= snap.level(anchor)) {
+                    BitSet forbidden = ctx.computeIfAbsent(y, ignored -> new BitSet());
                     for (int m : members)
-                        ctx2.set(m);
+                        forbidden.set(m);
                 }
-                push(y, q, ctx2);
             }
         }
         for (int i = 0; i < k; i++)
@@ -1128,17 +1169,17 @@ public final class DemandPass {
             return false;
         for (int y : take.keys())
             takeStock(y, take.get(y));
-        BitSet cx = ctx[s.member(mi)];
+        BitSet cx = ctx.get(s.member(mi));
         for (PathStep st : steps) {
             Pattern pat = snap.pattern(st.pattern());
             patternTimes.add(st.pattern(), st.runs());
             for (int o = 0; o < pat.outputCount(); o++) {
                 Amount made = pat.outputAmount(o).mul(st.runs());
                 ledger.add(pat.outputItem(o), made);
-                lots.computeIfAbsent(pat.outputItem(o), key -> new AmountMap()).add(st.pattern(), made);
+                writableLot(pat.outputItem(o)).add(st.pattern(), made);
             }
             ledger.sub(st.item(), st.used());
-            lots.get(st.item()).sub(st.pattern(), st.used());
+            writableLot(st.item()).sub(st.pattern(), st.used());
             for (int slot = 0; slot < pat.inputCount(); slot++) {
                 int y = pat.inputItem(slot);
                 if (s.memberIndex(y) >= 0)
@@ -1201,7 +1242,7 @@ public final class DemandPass {
     }
 
     private BitSet outsideOf(Scc s, int y) {
-        BitSet forbid = ctx[y] == null ? new BitSet() : (BitSet) ctx[y].clone();
+        BitSet forbid = ctx.get(y) == null ? new BitSet() : (BitSet) ctx.get(y).clone();
         for (int i = 0; i < s.memberCount(); i++)
             forbid.set(s.member(i));
         return forbid;
@@ -1215,22 +1256,28 @@ public final class DemandPass {
 
     Plan toPlan(int target, Amount amount) {
         AmountMap leftover = new AmountMap();
-        for (int i = 0; i < ledger.size(); i++)
+        for (int j = 0; j < ledger.touchedCount(); j++) {
+            int i = ledger.touchedAt(j);
             if (ledger.signum(i) > 0)
                 leftover.add(i, ledger.get(i));
-        for (int i = 0; i < hold.size(); i++)
+        }
+        for (int j = 0; j < hold.touchedCount(); j++) {
+            int i = hold.touchedAt(j);
             if (hold.signum(i) > 0)
                 leftover.add(i, hold.get(i));
+        }
         returned.forEach(leftover::add);
         // black-hole capacity as AE2 counts a CPU's bytes: every amount the plan asks for (from
         // stock or made), one byte per run, eight per node (item asked for or pattern used)
         Amount usage = Amount.ZERO;
         int nodes = patternTimes.size();
-        for (int i = 0; i < need.size(); i++)
+        for (int j = 0; j < need.touchedCount(); j++) {
+            int i = need.touchedAt(j);
             if (need.signum(i) > 0) {
                 usage = usage.add(snap.units().bytes(i, need.get(i)));
                 nodes++;
             }
+        }
         for (var e : patternTimes.entries())
             usage = usage.add(e.getValue());
         usage = usage.add(Amount.of(8L * nodes));

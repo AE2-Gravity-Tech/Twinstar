@@ -8,6 +8,7 @@ import com.lumina.twinstar.algorithm.model.OrderMode;
 import com.lumina.twinstar.algorithm.model.Overlay;
 import com.lumina.twinstar.algorithm.model.StockSnapshot;
 
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 
@@ -49,6 +50,17 @@ public final class Planner {
         return result.toPlan(target, amount);
     }
 
+    /** Bracket huge requests by bit length first, then refine to the exact amount. */
+    private static Amount midpoint(Amount lo, Amount hi) {
+        if (hi.isBig()) {
+            int low = lo.bigValue().bitLength();
+            int gap = hi.bigValue().bitLength() - low;
+            if (gap > 2)
+                return Amount.of(BigInteger.ONE.shiftLeft(low + gap / 2));
+        }
+        return lo.add(hi).half();
+    }
+
     private static boolean better(DemandPass a, DemandPass b) {
         if (a.missing.size() != b.missing.size())
             return a.missing.size() < b.missing.size();
@@ -71,7 +83,7 @@ public final class Planner {
                 Amount hi = amount;
                 Plan loPlan = null;
                 while (hi.sub(lo).compareTo(Amount.ONE) > 0 && !dl.softPassed()) {
-                    Amount mid = lo.add(hi).half();
+                    Amount mid = midpoint(lo, hi);
                     Plan p = plan(snap, stock, target, mid, overlay, dl, false);
                     if (p.isComplete()) {
                         lo = mid;

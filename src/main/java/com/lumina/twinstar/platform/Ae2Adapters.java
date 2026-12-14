@@ -8,6 +8,10 @@ import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.networking.energy.IEnergySource;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.KeyCounter;
+import appeng.crafting.pattern.AEProcessingPattern;
+import appeng.helpers.patternprovider.PatternProviderLogic;
+import com.lumina.twinstar.metrics.Alloc;
+import com.lumina.twinstar.metrics.DispatchMeter;
 import com.lumina.twinstar.port.PatternSite;
 import com.lumina.twinstar.port.PatternSites;
 import com.lumina.twinstar.port.Power;
@@ -63,12 +67,17 @@ public final class Ae2Adapters {
 
     /** The crafting providers AE2 offers a pattern to, as sites. */
     public static PatternSites sites(Function<IPatternDetails, Iterable<ICraftingProvider>> providers) {
+        return sites(providers, null);
+    }
+
+    public static PatternSites sites(Function<IPatternDetails, Iterable<ICraftingProvider>> providers,
+                                     @Nullable DispatchMeter meter) {
         return pattern -> {
             if (!(pattern instanceof IPatternDetails details))
                 return List.of();
             List<PatternSite> out = new java.util.ArrayList<>();
             for (ICraftingProvider p : providers.apply(details))
-                out.add(new Site(p));
+                out.add(new Site(p, meter));
             return out;
         };
     }
@@ -79,7 +88,7 @@ public final class Ae2Adapters {
     }
 
     /** Equal by provider, so the engine's per-site records find it again. */
-    private record Site(ICraftingProvider provider) implements PatternSite {
+    private record Site(ICraftingProvider provider, @Nullable DispatchMeter meter) implements PatternSite {
         public int priority() {
             return provider.getPatternPriority();
         }
@@ -96,11 +105,87 @@ public final class Ae2Adapters {
             return com.lumina.twinstar.api.PushBatchers.maxRuns(provider, (IPatternDetails) pattern, wanted);
         }
 
+        private static final boolean REUSE = Boolean.parseBoolean(System.getProperty("twinstar.reuseCounters", "true"));
+
+        private @Nullable ProviderInputs borrow(Object pattern, long runs, int size) {
+            if (!REUSE || runs != 1 || provider.getClass() != PatternProviderLogic.class
+                    || pattern.getClass() != AEProcessingPattern.class || !(provider instanceof ProviderInputs.Owner owner))
+                return null;
+            ProviderInputs buffer = owner.twinstar$inputs();
+            return buffer.begin(size) ? buffer : null;
+        }
+
+        private boolean sendBorrowed(Object pattern, ProviderInputs buffer, long before) {
+            long ready = meter == null ? 0 : Alloc.threadBytes();
+            boolean taken = provider.pushPattern((IPatternDetails) pattern, buffer.counters());
+            if (meter != null) {
+                meter.push(ready - before, Alloc.since(ready), taken, 1);
+                if (buffer.reused())
+                    meter.reused();
+            }
+            return taken;
+        }
+
+        @Override
+        public boolean pushFixed(Object pattern, Key[] keys, long[] amounts, long runs) {
+            long before = meter == null ? 0 : Alloc.threadBytes();
+            ProviderInputs buffer = borrow(pattern, runs, keys.length);
+            if (buffer != null) {
+                boolean completed = false;
+                try {
+                    for (int i = 0; i < keys.length; i++)
+                        buffer.set(i, ae(keys[i]), amounts[i]);
+                    boolean taken = sendBorrowed(pattern, buffer, before);
+                    completed = true;
+                    return taken;
+                } finally {
+                    buffer.end(completed);
+                }
+            }
+            KeyCounter[] counters = new KeyCounter[keys.length];
+            for (int i = 0; i < counters.length; i++) {
+                counters[i] = new KeyCounter();
+                counters[i].add(ae(keys[i]), amounts[i]);
+            }
+            long ready = meter == null ? 0 : Alloc.threadBytes();
+            boolean taken = com.lumina.twinstar.api.PushBatchers.push(provider, (IPatternDetails) pattern, counters, runs);
+            if (meter != null)
+                meter.push(ready - before, Alloc.since(ready), taken, runs);
+            return taken;
+        }
+
+        private static boolean singleKeys(List<Map<Key, Long>> inputs) {
+            for (int i = 0; i < inputs.size(); i++)
+                if (inputs.get(i) == null || inputs.get(i).size() != 1)
+                    return false;
+            return true;
+        }
+
         public boolean push(Object pattern, List<Map<Key, Long>> inputs) {
             return push(pattern, inputs, 1);
         }
 
         public boolean push(Object pattern, List<Map<Key, Long>> inputs, long runs) {
+            long before = meter == null ? 0 : Alloc.threadBytes();
+            // Single substitutes can change between pushes. Mixed and virtual slots keep
+            // the original representation, including the distinction between null and empty.
+            if (REUSE && runs == 1 && singleKeys(inputs)) {
+                ProviderInputs buffer = borrow(pattern, runs, inputs.size());
+                if (buffer != null) {
+                    boolean completed = false;
+                    try {
+                        for (int i = 0; i < inputs.size(); i++) {
+                            var entry = inputs.get(i).entrySet().iterator().next();
+                            buffer.set(i, ae(entry.getKey()), entry.getValue());
+                        }
+                        boolean taken = sendBorrowed(pattern, buffer, before);
+                        completed = true;
+                        return taken;
+                    } finally {
+                        buffer.end(completed);
+                    }
+                }
+            }
             KeyCounter[] counters = new KeyCounter[inputs.size()];
             for (int i = 0; i < counters.length; i++) {
                 Map<Key, Long> slot = inputs.get(i);
@@ -111,7 +196,11 @@ public final class Ae2Adapters {
                     counter.add(ae(e.getKey()), e.getValue());
                 counters[i] = counter;
             }
-            return com.lumina.twinstar.api.PushBatchers.push(provider, (IPatternDetails) pattern, counters, runs);
+            long ready = meter == null ? 0 : Alloc.threadBytes();
+            boolean taken = com.lumina.twinstar.api.PushBatchers.push(provider, (IPatternDetails) pattern, counters, runs);
+            if (meter != null)
+                meter.push(ready - before, Alloc.since(ready), taken, runs);
+            return taken;
         }
     }
 

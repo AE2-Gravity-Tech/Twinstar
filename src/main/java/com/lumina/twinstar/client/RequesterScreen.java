@@ -4,6 +4,7 @@ import appeng.api.client.AEKeyRendering;
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.AmountFormat;
+import com.lumina.corelib.util.AmountParser;
 import com.lumina.twinstar.client.ui.PanelWidgets;
 import com.lumina.twinstar.client.ui.PixelIcon;
 import com.lumina.twinstar.client.ui.Scroller;
@@ -17,6 +18,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 import org.jetbrains.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.text.NumberFormat;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +68,7 @@ public class RequesterScreen extends NetworkPanelScreen {
 
 
     private final EditBox search, target, batch;
+    private long requested, batchSize;
     private final Scroller listBar = new Scroller(), pickBar = new Scroller();
     private List<AEKey> shown;
     private boolean adding, applyActive;
@@ -86,15 +89,16 @@ public class RequesterScreen extends NetworkPanelScreen {
         search.setResponder(t -> refilter());
         this.target = numberBox(font, "gui.twinstar.requests.target");
         this.batch = numberBox(font, "gui.twinstar.requests.batch");
+        target.setResponder(text -> requested = parse(target, text));
+        batch.setResponder(text -> batchSize = parse(batch, text));
         this.shown = all;
         RequestPackets.Cache.refresh();
     }
 
     private static EditBox numberBox(net.minecraft.client.gui.Font font, String key) {
         EditBox box = new EditBox(font, 0, 0, 80, 10, Component.translatable(key));
-        box.setMaxLength(12);
+        box.setMaxLength(200);
         box.setBordered(false);
-        box.setFilter(t -> t.matches("\\d*"));
         return box;
     }
 
@@ -146,23 +150,30 @@ public class RequesterScreen extends NetworkPanelScreen {
         return NumberFormat.getIntegerInstance().format(amount / unit(key));
     }
 
-    private static long parse(EditBox box, AEKey key) {
-        String v = box.getValue();
-        if (v.isEmpty())
-            return 0;
+    private long parse(EditBox box, String text) {
+        long value = filledFor == null ? -1 : AmountParser.parseUnits(text, unit(filledFor), 0, Long.MAX_VALUE).orElse(-1);
+        box.setTextColor(value < 0 ? 0xFF6060 : 0xE0E0E0);
+        return value;
+    }
+
+    private static void fill(EditBox box, long amount, AEKey key) {
+        long perUnit = unit(key);
         try {
-            long n = Long.parseLong(v);
-            return n > Long.MAX_VALUE / unit(key) ? Long.MAX_VALUE / unit(key) * unit(key) : n * unit(key);
-        } catch (NumberFormatException e) {
-            return 0;
+            box.setValue(BigDecimal.valueOf(amount).divide(BigDecimal.valueOf(perUnit)).toPlainString());
+        } catch (ArithmeticException repeating) {
+            // Preserve an existing amount even for a third-party display unit with a repeating decimal.
+            box.setValue(amount + "/" + perUnit);
         }
+        box.setTextColor(0xE0E0E0);
     }
 
     private void applyEdit() {
         int i = indexOf(picked);
         if (i < 0)
             return;
-        RequestPackets.Cache.send(new RequestPackets.Edit(RequestPackets.SET, null, i, parse(target, picked), parse(batch, picked),
+        if (!picked.equals(filledFor) || requested < 0 || batchSize < 0)
+            return;
+        RequestPackets.Cache.send(new RequestPackets.Edit(RequestPackets.SET, null, i, requested, batchSize,
                 reply.infos().get(i).enabled()));
         refillOnReply = true;
     }
@@ -319,8 +330,10 @@ public class RequesterScreen extends NetworkPanelScreen {
         Look look = Look.of(info);
         if (!key.equals(filledFor)) {
             filledFor = key;
-            target.setValue(Long.toString(info.target() / unit(key)));
-            batch.setValue(Long.toString(info.batch() / unit(key)));
+            fill(target, info.target(), key);
+            fill(batch, info.batch(), key);
+            requested = info.target();
+            batchSize = info.batch();
         }
         // a short screen drops the explanation and the two numbers (the list shows them too)
         boolean roomy = ph - HEAD >= 222;
@@ -361,7 +374,8 @@ public class RequesterScreen extends NetworkPanelScreen {
         y = field(g, target, key, x, y, w, "gui.twinstar.requests.target", "gui.twinstar.requests.apply_hint");
         y = field(g, batch, key, x, y, w, "gui.twinstar.requests.batch", "gui.twinstar.requests.batch.hint");
 
-        applyActive = !adding && (parse(target, key) != info.target() || parse(batch, key) != info.batch());
+        applyActive = !adding && requested >= 0 && batchSize >= 0
+                && (requested != info.target() || batchSize != info.batch());
         button(g, mx, my, x, y, w, Component.translatable("gui.twinstar.requests.apply"), applyActive, this::applyEdit);
         y += 17;
         button(g, mx, my, x, y, half, Component.translatable(info.enabled() ? "gui.twinstar.requests.turn_off" : "gui.twinstar.requests.turn_on"),

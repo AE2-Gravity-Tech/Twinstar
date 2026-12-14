@@ -241,10 +241,8 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     public TwinStarService(IGrid grid, IEnergyService energy) {
         this.grid = grid;
         this.energy = energy;
-        hub.setDebugLog(line -> {
-            if (EngineLog.enabled())
-                Twinstar.LOGGER.info(line);
-        });
+        if (Boolean.getBoolean("twinstar.profileDispatch"))
+            hub.setDispatchMeter(new com.lumina.twinstar.metrics.DispatchMeter(line -> Twinstar.LOGGER.info(line)));
         theory.setUnits(units);
         hub.setUsage((machine, key, amount) -> com.lumina.twinstar.usage.UsageStore.recordHub((com.lumina.twinstar.api.IMachineAccess) machine, key, amount));
         hub.setOnDone(this::tellDone);
@@ -474,6 +472,8 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         syncPatterns();
         if (++ticks % STOCK_SYNC_TICKS == 0)
             syncStock();
+        // A non-null sink enables expensive inventory descriptions and simulated insertions.
+        hub.setDebugLog(EngineLog.enabled() ? line -> Twinstar.LOGGER.info(line) : null);
         hub.hubTick(env());
         workingCpus.removeIf(cpu -> {
             Job job = cpu.getJob();
@@ -661,7 +661,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         OrderMode mode = strategy == CalculationStrategy.CRAFT_LESS ? OrderMode.BEST_EFFORT : OrderMode.EXACT;
         Set<Integer> machinesHere = machinesOnGrid();
         long submitted = System.nanoTime();
-        return ENGINE.submit(() -> {
+        return ENGINE.submit(logged(what, () -> {
             long begun = System.nanoTime();
             applyPatternChanges();
             theory.applyStock(taken);
@@ -698,7 +698,24 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             if (EngineLog.enabled())
                 Twinstar.LOGGER.info("[雙星] 規劃 {} ×{}：超過 1 秒，計算逾時", EngineLog.item(index, target), EngineLog.amount(amount));
             throw new PlanTimedOutException();
-        });
+        }));
+    }
+
+    /**
+     * AE2's requesters (an interface with a crafting card, an export bus) swallow whatever a plan's future fails with and ask again,
+     * so a plan that errors after being made would repeat for ever without a word: it is written to the log here.
+     */
+    private static <T> java.util.concurrent.Callable<T> logged(AEKey what, java.util.concurrent.Callable<T> body) {
+        return () -> {
+            try {
+                return body.call();
+            } catch (PlanTimedOutException e) {
+                throw e;
+            } catch (Exception | Error e) {
+                Twinstar.LOGGER.error("[雙星] 規劃 {} 時出錯", what, e);
+                throw e;
+            }
+        };
     }
 
     /** The plan took longer than the hard limit (the future fails with this as its cause). */
@@ -725,6 +742,13 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     /** An infinite source of {@code key} on the network (server thread). */
     public boolean isInfinite(AEKey key) {
         return grid.getStorageService().getCachedInventory().get(key) >= Integer.MAX_VALUE && store().isInfinite(key);
+    }
+
+    /** A single terminal update can have many oversized keys. Do not retain this across ticks. */
+    public java.util.function.Function<AEKey, BigInteger> stockReader() {
+        var inventory = grid.getStorageService().getCachedInventory();
+        var snapshot = store();
+        return key -> snapshot.exactStock(key, inventory.get(key));
     }
 
     /** Exact amount of {@code key} on the network (server thread). */
@@ -1110,7 +1134,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         BigInteger p = getParallelism();
         Amount parallelism = p == null ? null : Amount.of(p.max(BigInteger.ONE));
         return new ExecutionEnv(index, store(), com.lumina.twinstar.platform.Ae2Adapters.power(energy), host != null ? host.getHostEnergySource() : null,
-                com.lumina.twinstar.platform.Ae2Adapters.sites(crafting::getProviders), allAccess(), parallelism, System.nanoTime(), TICK_BUDGET_NANOS,
+                com.lumina.twinstar.platform.Ae2Adapters.sites(crafting::getProviders, hub.dispatchMeter()), allAccess(), parallelism, System.nanoTime(), TICK_BUDGET_NANOS,
                 realCrafting());
     }
 
@@ -1314,7 +1338,41 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
                 }
             }
         }
-        return new NetworkStore(grid.getStorageService().getInventory(), big, actionSource(), endless);
+        return new NetworkStore(grid.getStorageService().getInventory(), big, actionSource(), endless, this::ordinaryStock);
+    }
+
+    /** Count each ordinary inventory separately before AE2 combines it with a saturated disk. */
+    private Map<AEKey, BigInteger> ordinaryStock() {
+        Map<AEKey, BigInteger> amounts = new HashMap<>();
+        for (Class<?> machine : grid.getMachineClasses()) {
+            if (!IChestOrDrive.class.isAssignableFrom(machine)
+                    && !appeng.api.storage.IStorageProvider.class.isAssignableFrom(machine))
+                continue;
+            for (Object host : grid.getActiveMachines(machine)) {
+                if (StorageAdapters.of(host) != null)
+                    continue;
+                if (host instanceof IChestOrDrive drive) {
+                    for (int i = 0; i < drive.getCellCount(); i++)
+                        countOrdinary(amounts, drive.getOriginalCellInventory(i));
+                } else if (host instanceof appeng.api.storage.IStorageProvider provider) {
+                    provider.mountInventories(new appeng.api.storage.IStorageMounts() {
+                        @Override
+                        public void mount(MEStorage inventory, int priority) {
+                            countOrdinary(amounts, inventory);
+                        }
+                    });
+                }
+            }
+        }
+        return amounts;
+    }
+
+    private static void countOrdinary(Map<AEKey, BigInteger> amounts, MEStorage inventory) {
+        if (inventory == null || StorageAdapters.of(inventory) != null)
+            return;
+        for (var entry : inventory.getAvailableStacks())
+            if (entry.getLongValue() > 0)
+                amounts.merge(entry.getKey(), BigInteger.valueOf(entry.getLongValue()), BigInteger::add);
     }
 
     /**

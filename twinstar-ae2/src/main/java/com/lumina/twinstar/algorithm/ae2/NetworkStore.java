@@ -12,6 +12,8 @@ import com.lumina.twinstar.api.IBigStorage;
 
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * The network's storage as the engine uses it (main thread): AE2's long-based storage plus the
@@ -23,15 +25,17 @@ import java.util.List;
 public final class NetworkStore implements Stock {
     /** AE2 storage takes longs: an astronomical amount without a big storage goes in over many ticks. */
     private static final int MAX_CHUNKS_PER_CALL = 16;
-    private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
 
+    private final StockTotals<AEKey> totals;
     private final MEStorage ae2;
     private final List<IBigStorage> big;
     private final IActionSource source;
     private final List<? extends MEStorage> endless;
 
     /** {@code endless}: the cells on the grid that are listed as never running out. */
-    public NetworkStore(MEStorage ae2, List<IBigStorage> big, IActionSource source, List<? extends MEStorage> endless) {
+    public NetworkStore(MEStorage ae2, List<IBigStorage> big, IActionSource source, List<? extends MEStorage> endless,
+                        Supplier<Map<AEKey, BigInteger>> ordinaryStock) {
+        this.totals = new StockTotals<>(ordinaryStock);
         this.endless = endless;
         this.ae2 = ae2;
         this.big = big;
@@ -121,22 +125,7 @@ public final class NetworkStore implements Stock {
 
     /** Exact amount on the network, given what AE2 reports ({@code ae2Reported}, the big storages saturated in it). */
     public BigInteger exactStock(AEKey key, long ae2Reported) {
-        long v = Math.max(0, ae2Reported);
-        if (big.isEmpty())
-            return BigInteger.valueOf(v);
-        long others = Math.max(0, v - bigAsSeenByAe2(key));
-        return BigInteger.valueOf(others).add(bigTotal(key));
-    }
-
-    /** What AE2 reports for the big storages (each saturated at a long), to subtract from its totals. */
-    long bigAsSeenByAe2(AEKey key) {
-        long sum = 0;
-        for (IBigStorage s : big) {
-            sum += s.getAmount(key).min(LONG_MAX).longValue();
-            if (sum < 0)
-                return Long.MAX_VALUE;
-        }
-        return sum;
+        return totals.exact(key, ae2Reported, bigTotal(key));
     }
 
     public MEStorage ae2() {

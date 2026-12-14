@@ -40,8 +40,7 @@ public final class StockSnapshotter {
                 stock.set(id, Amount.of(v));
                 continue;
             }
-            long others = Math.max(0, v - store.bigAsSeenByAe2(key));
-            stock.set(id, Amount.of(others).add(Amount.of(store.bigTotal(key))));
+            stock.set(id, Amount.of(store.exactStock(key, e.getLongValue())));
         }
         return new StockSnapshot(stock, infinite);
     }
