@@ -9,6 +9,7 @@ import java.util.function.BiConsumer;
  * in ascending id order so the same input always gives the same output.
  */
 public final class AmountMap {
+    private static final int[] EMPTY_KEYS = new int[0];
     private final TreeMap<Integer, Amount> map = new TreeMap<>();
 
     /** Java memory of the map (see {@link Mem}): one tree entry, one boxed id and the amount per item. */
@@ -46,6 +47,20 @@ public final class AmountMap {
             set(id, get(id).sub(v));
     }
 
+    /** Deduct a positive machine input if present, without boxing its amount on the long path. */
+    public boolean trySubtract(int id, long amount) {
+        Amount have = get(id);
+        if (amount <= 0 || have.signum() <= 0)
+            return false;
+        if (have.isBig())
+            set(id, have.sub(Amount.of(amount)));
+        else if (have.longValue() >= amount)
+            set(id, Amount.of(have.longValue() - amount));
+        else
+            return false;
+        return true;
+    }
+
     public Amount remove(int id) {
         Amount v = map.remove(id);
         return v == null ? Amount.ZERO : v;
@@ -64,7 +79,13 @@ public final class AmountMap {
     }
 
     public int[] keys() {
-        return map.keySet().stream().mapToInt(Integer::intValue).toArray();
+        if (map.isEmpty())
+            return EMPTY_KEYS;
+        int[] keys = new int[map.size()];
+        int i = 0;
+        for (int key : map.keySet())
+            keys[i++] = key;
+        return keys;
     }
 
     public void forEach(BiConsumer<Integer, Amount> action) {

@@ -7,7 +7,7 @@ import java.util.HashMap;
  * One amount per item id (B's need / done / avail / ledger, a cycle's stock, ...). Callers only see
  * {@link Amount}; inside, a {@code long[]} is the fast path and slots that overflowed are kept aside.
  */
-public final class AmountArray {
+public sealed class AmountArray permits AmountArray.Working {
     private final long[] small;
     private HashMap<Integer, BigInteger> big;   // null until some slot overflows; holds only overflowed slots
 
@@ -22,6 +22,15 @@ public final class AmountArray {
 
     public int size() {
         return small.length;
+    }
+
+    /** Dense arrays visit all slots. Pass-local arrays visit only slots written in this pass. */
+    public int touchedCount() {
+        return size();
+    }
+
+    public int touchedAt(int index) {
+        return index;
     }
 
     public boolean isBig(int i) {
@@ -95,5 +104,97 @@ public final class AmountArray {
                     r.set(k, Amount.of(v));
             });
         return r;
+    }
+
+    /**
+     * A pass reads a stable parent until it writes a slot. Trials finish before the parent
+     * resumes, so discarding a trial rolls back every write, including explicit zeroes.
+     */
+    public static final class Working extends AmountArray {
+        private static final int SHIFT = 7;
+        private static final int WIDTH = 1 << SHIFT;
+        private final int length;
+        private final AmountArray parent;
+        private final Amount[][] pages;
+        private int[] touched = new int[16];
+        private int count;
+
+        public Working(int length) {
+            this(length, null);
+        }
+
+        public Working(int length, AmountArray parent) {
+            super(0);
+            this.length = length;
+            this.parent = parent;
+            pages = new Amount[(length + WIDTH - 1) >>> SHIFT][];
+        }
+
+        @Override
+        public int size() {
+            return length;
+        }
+
+        @Override
+        public Amount get(int i) {
+            if (i < 0 || i >= length)
+                return Amount.ZERO;
+            Amount[] page = pages[i >>> SHIFT];
+            Amount value = page == null ? null : page[i & (WIDTH - 1)];
+            return value != null ? value : parent == null ? Amount.ZERO : parent.get(i);
+        }
+
+        @Override
+        public int signum(int i) {
+            return get(i).signum();
+        }
+
+        @Override
+        public boolean isBig(int i) {
+            return get(i).isBig();
+        }
+
+        @Override
+        public void set(int i, Amount value) {
+            java.util.Objects.checkIndex(i, length);
+            int p = i >>> SHIFT;
+            if (pages[p] == null)
+                pages[p] = new Amount[WIDTH];
+            int slot = i & (WIDTH - 1);
+            if (pages[p][slot] == null) {
+                if (count == touched.length)
+                    touched = java.util.Arrays.copyOf(touched, count * 2);
+                touched[count++] = i;
+            }
+            pages[p][slot] = value;
+        }
+
+        @Override
+        public void add(int i, Amount value) {
+            set(i, get(i).add(value));
+        }
+
+        @Override
+        public int touchedCount() {
+            return count;
+        }
+
+        @Override
+        public int touchedAt(int index) {
+            return touched[index];
+        }
+
+        @Override
+        public AmountArray copy() {
+            return resized(length);
+        }
+
+        @Override
+        public AmountArray resized(int size) {
+            AmountArray result = new AmountArray(size);
+            for (int i = 0; i < Math.min(length, size); i++)
+                result.set(i, get(i));
+            return result;
+        }
     }
 }

@@ -11,6 +11,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.lumina.twinstar.menu.BigStatusAmounts;
 import com.lumina.twinstar.menu.BigStatusEntry;
 import com.lumina.twinstar.menu.PullFromNetworkMenu;
+import com.lumina.twinstar.menu.SuspendMenu;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
@@ -39,7 +40,7 @@ public abstract class CraftingCPUScreenMixin extends AEBaseScreen<CraftingCPUMen
     private CraftingStatus status;
 
     @Unique
-    private Button twinstar$pull;
+    private Button twinstar$pull, twinstar$pause;
 
     public CraftingCPUScreenMixin(CraftingCPUMenu menu, Inventory playerInventory, Component title, ScreenStyle style) {
         super(menu, playerInventory, title, style);
@@ -61,8 +62,20 @@ public abstract class CraftingCPUScreenMixin extends AEBaseScreen<CraftingCPUMen
                     .size(64, 20).tooltip(Tooltip.create(Component.translatable("gui.twinstar.pull_from_network.tooltip"))).build();
         if (!children().contains(twinstar$pull))
             addRenderableWidget(twinstar$pull);     // the screen's widgets are rebuilt on a resize
-        twinstar$pull.setPosition(leftPos + imageWidth + 4, topPos + 19);
+        twinstar$pull.setPosition(leftPos + imageWidth + 4, topPos + 41);
         twinstar$pull.visible = twinstar$returnsMayBeInNetwork();
+
+        // the pause button of a hub job (AE2 for 1.20.1 has none)
+        int state = ((SuspendMenu) getMenu()).twinstar$pauseState();
+        if (twinstar$pause == null)
+            twinstar$pause = Button.builder(Component.empty(), b -> ((SuspendMenu) getMenu()).twinstar$toggleSuspended())
+                    .size(64, 20).build();
+        if (!children().contains(twinstar$pause))
+            addRenderableWidget(twinstar$pause);
+        twinstar$pause.setPosition(leftPos + imageWidth + 4, topPos + 19);
+        twinstar$pause.visible = state != 0;
+        twinstar$pause.setMessage(Component.translatable(state == 2 ? "gui.twinstar.resume" : "gui.twinstar.pause"));
+        twinstar$pause.setTooltip(Tooltip.create(Component.translatable(state == 2 ? "gui.twinstar.resume.tooltip" : "gui.twinstar.pause.tooltip")));
     }
 
     @Unique

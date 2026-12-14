@@ -59,6 +59,11 @@ public final class StockSnapshot {
         return new StockSnapshot(s, inf);
     }
 
+    /** Only changed slots occupy space in a demand pass. */
+    public AmountArray.Working workingStock(int items) {
+        return new AmountArray.Working(Math.max(items, stock.size()), stock);
+    }
+
     /** A working copy sized for {@code items} item ids (the item index may have grown since). */
     public AmountArray copyStock(int items) {
         return stock.resized(Math.max(items, stock.size()));

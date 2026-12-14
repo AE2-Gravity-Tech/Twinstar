@@ -108,6 +108,10 @@ public final class TwinStarCpu implements ICraftingCPU {
         return CpuSelectionMode.ANY;
     }
 
+    public boolean isSuspended() {
+        return job != null && job.isSuspended();
+    }
+
     /** CPU screen pause button. */
     public void toggleSuspended() {
         if (job != null)

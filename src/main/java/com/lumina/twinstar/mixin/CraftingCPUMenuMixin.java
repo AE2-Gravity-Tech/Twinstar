@@ -9,7 +9,9 @@ import appeng.menu.AEBaseMenu;
 import appeng.menu.me.crafting.CraftingCPUMenu;
 import com.lumina.twinstar.cpu.CpuReportPacket;
 import com.lumina.twinstar.cpu.TwinStarCpu;
+import appeng.menu.guisync.GuiSync;
 import com.lumina.twinstar.menu.PullFromNetworkMenu;
+import com.lumina.twinstar.menu.SuspendMenu;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.MenuType;
 import org.spongepowered.asm.mixin.Mixin;
@@ -22,7 +24,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 @Mixin(value = CraftingCPUMenu.class, remap = false)
-public abstract class CraftingCPUMenuMixin extends AEBaseMenu implements PullFromNetworkMenu {
+public abstract class CraftingCPUMenuMixin extends AEBaseMenu implements PullFromNetworkMenu, SuspendMenu {
     @Unique
     private final Map<AEKey, Long> twinstar$serials = new HashMap<>();
     @Unique
@@ -31,12 +33,19 @@ public abstract class CraftingCPUMenuMixin extends AEBaseMenu implements PullFro
     @Unique
     private TwinStarCpu twinstar$cpu;
 
+    /** Synced like AE2's own menu fields (ids 0 and 1 are taken): 0 no hub job, 1 running, 2 paused. */
+    @GuiSync(2)
+    @Unique
+    public int twinstar$pauseState;
+
     public CraftingCPUMenuMixin(MenuType<?> menuType, int id, Inventory playerInventory, Object host) {
         super(menuType, id, playerInventory, host);
     }
 
     @Unique
     private static final String twinstar$PULL = "twinstarPullFromNetwork";
+    @Unique
+    private static final String twinstar$PAUSE = "twinstarToggleSuspended";
 
     @Inject(method = "<init>", at = @At("TAIL"))
     private void twinstar$init(CallbackInfo ci) {
@@ -44,6 +53,20 @@ public abstract class CraftingCPUMenuMixin extends AEBaseMenu implements PullFro
             if (twinstar$cpu != null)
                 twinstar$cpu.pullFromNetwork();
         });
+        registerClientAction(twinstar$PAUSE, () -> {
+            if (twinstar$cpu != null)
+                twinstar$cpu.toggleSuspended();
+        });
+    }
+
+    @Override
+    public void twinstar$toggleSuspended() {
+        sendClientAction(twinstar$PAUSE);
+    }
+
+    @Override
+    public int twinstar$pauseState() {
+        return twinstar$pauseState;
     }
 
     @Override
@@ -74,6 +97,8 @@ public abstract class CraftingCPUMenuMixin extends AEBaseMenu implements PullFro
 
     @Inject(method = {"broadcastChanges", "m_38946_"}, at = @At("HEAD"))
     private void twinstar$broadcastChanges(CallbackInfo ci) {
+        if (isServerSide())
+            twinstar$pauseState = twinstar$cpu == null ? 0 : twinstar$cpu.isSuspended() ? 2 : 1;
         if (isServerSide() && twinstar$cpu != null) {
             if (com.lumina.twinstar.algorithm.execution.ExecutionSettings.cpuReport() && twinstar$reportTicks++ % 20 == 0 && getPlayer() instanceof net.minecraft.server.level.ServerPlayer player)
                 // memory and speed of the hub's data: once a second is plenty

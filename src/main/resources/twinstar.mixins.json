@@ -7,6 +7,9 @@
   "mixinPriority": 2000,
   "mixins": [
     "CraftingServiceMixin",
+    "CraftingServiceProbeMixin",
+    "CraftingServiceProbeLateMixin",
+    "CraftingServiceProbeEndMixin",
     "CraftConfirmMenuMixin",
     "CraftingServiceAccessor",
     "ProviderStateMixin",
@@ -19,6 +22,7 @@
     "StorageExportStrategyMixin",
     "NetworkStorageMixin",
     "CraftingCpuLogicMixin",
+    "CraftingPlanSummaryMixin",
     "BlockApiCacheAccessor"
   ],
   "client": [

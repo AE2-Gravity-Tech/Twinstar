@@ -112,32 +112,6 @@ public abstract class CraftingServiceMixin {
         }
     }
 
-    /**
-     * Our plans run on the hub (picked or not); a plan AE2 made cannot be run by the hub and is
-     * refused when the hub is picked, never crashed on.
-     */
-    @Inject(method = "submitJob", at = @At("HEAD"), cancellable = true)
-    private void twinstar$submitJob(
-            ICraftingPlan job,
-            ICraftingRequester requestingMachine,
-            ICraftingCPU target,
-            boolean prioritizePower,
-            IActionSource src,
-            CallbackInfoReturnable<ICraftingSubmitResult> cir
-    ) {
-        var service = twinstar$service();
-        boolean ours = service.isOurPlan(job);
-        if (target instanceof TwinStarCpu c && service.hasCpu(c)) {
-            cir.setReturnValue(ours ? service.submit(job, requestingMachine, src)
-                    : TwinStarService.wrongEngine(src, false));
-        } else if (ours) {
-            if (target == null && service.hasHub())
-                cir.setReturnValue(service.submit(job, requestingMachine, src));
-            else
-                cir.setReturnValue(TwinStarService.wrongEngine(src, true));
-        }
-    }
-
     /*
      * The four below wrap the whole method, not its return: another mod may answer from a handler of its own at
      * RETURN (GTLCore does), which ends the method there and then, and a hook of ours placed after it never runs.

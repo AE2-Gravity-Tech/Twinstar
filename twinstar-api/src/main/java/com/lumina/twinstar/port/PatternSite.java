@@ -27,4 +27,23 @@ public interface PatternSite {
      * False when it is refused.
      */
     boolean push(Object pattern, List<Map<Key, Long>> inputs);
+
+    /** {@link #push(Object, List)} with the number of runs {@code inputs} are for. */
+    default boolean push(Object pattern, List<Map<Key, Long>> inputs, long runs) {
+        return push(pattern, inputs);
+    }
+
+    /**
+     * One key per slot. The arrays belong to the caller and are valid only during the call.
+     * Existing sites still receive independent slot maps.
+     */
+    default boolean pushFixed(Object pattern, Key[] keys, long[] amounts, long runs) {
+        List<Map<Key, Long>> inputs = new java.util.ArrayList<>(keys.length);
+        for (int i = 0; i < keys.length; i++) {
+            Map<Key, Long> slot = new java.util.LinkedHashMap<>();
+            slot.put(keys[i], amounts[i]);
+            inputs.add(slot);
+        }
+        return push(pattern, inputs, runs);
+    }
 }

@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -32,5 +34,20 @@ class TrialTest {
         DemandPass pass = DemandPass.start(s, g.stockSnapshot(), new Overlay(), Deadline.NONE, Map.of());
         // dye route for 10: the first run's wool comes from string, each run gives the wool back
         assertTrue(pass.trial(WHITE, Amount.of(10), dye), "the dye route can make 10 white wool");
+    }
+
+    @Test
+    void failedAndSuccessfulTrialsLeaveParentStockAndLotsAlone() {
+        TestGraphs g = new TestGraphs();
+        int spool = g.pattern(b -> b.input(STRING, 1).output(RED, 3));
+        int dye = g.pattern(b -> b.input(RED, 1).input(DYE, 1).output(WHITE, 1));
+        g.stock(DYE, 2);
+        DemandPass pass = DemandPass.start(g.flush(), g.stockSnapshot(), new Overlay(), Deadline.NONE, Map.of());
+        pass.fire(spool, Amount.ONE, RED, Amount.ONE);
+        assertFalse(pass.trial(WHITE, Amount.of(3), dye));
+        assertTrue(pass.trial(WHITE, Amount.of(2), dye));
+        assertTrue(pass.trial(WHITE, Amount.of(2), dye));
+        assertEquals(Amount.of(2), pass.avail.get(DYE));
+        assertEquals(Amount.of(2), pass.ledger.get(RED));
     }
 }

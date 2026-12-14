@@ -311,6 +311,14 @@ class PlannerTest {
     }
 
     @Test
+    void bestEffortBracketsHugeRequestsWithSmallStocks() {
+        TestGraphs g = gears().stock(ORE, 9);
+        OrderResult result = Planner.order(g.flush(), g.stockSnapshot(), GEAR, Amount.of(BigInteger.TEN.pow(10000)),
+                OrderMode.BEST_EFFORT, Amount.of(Long.MAX_VALUE), new Overlay(), Deadline.NONE);
+        assertEquals(Amount.of(2), assertInstanceOf(OrderResult.Accepted.class, result).plan().amount);
+    }
+
+    @Test
     void overCapacityIsRejectedWithTheLargestAmountThatFits() {
         TestGraphs g = gears().stock(ORE, 100);
         Snapshot s = g.flush();

@@ -101,6 +101,47 @@ public final class EngineLog {
         out.print();
     }
 
+    /** AE2's submit was called (before any hook of ours or another mod); the plan's class says whose plan it is. */
+    public static void submitProbe(appeng.api.networking.crafting.ICraftingPlan plan, appeng.api.networking.crafting.ICraftingCPU target,
+                                   appeng.api.networking.crafting.ICraftingRequester requester, appeng.api.networking.security.IActionSource source) {
+        if (enabled)
+            Twinstar.LOGGER.info("[雙星] AE2 收到 submitJob：計劃={}，CPU={}，要求者={}，來源={}", plan.getClass().getName(),
+                    target == null ? "自動" : target.getClass().getName(), requester == null ? "無" : requester.getClass().getName(),
+                    source.player().isPresent() ? "玩家" : "機器");
+    }
+
+    public static void submitProbeDetail(appeng.api.networking.crafting.ICraftingPlan plan, boolean ours, boolean hasHub) {
+        if (enabled)
+            Twinstar.LOGGER.info("[雙星] submitJob 判斷：isOurPlan={} hasHub={} instanceof={} 類別載入器={} PlanWrapper載入器={}", ours, hasHub,
+                    plan instanceof com.lumina.twinstar.algorithm.ae2.PlanWrapper, plan.getClass().getClassLoader(),
+                    com.lumina.twinstar.algorithm.ae2.PlanWrapper.class.getClassLoader());
+    }
+
+    public static void submitProbeDetail(appeng.api.networking.crafting.ICraftingPlan plan, Throwable error) {
+        if (enabled)
+            Twinstar.LOGGER.info("[雙星] submitJob 判斷時出錯", error);
+    }
+
+    /** Debug probes of the submit: a stage name and, at the end, what AE2 answered. */
+    public static void submitStage(String stage, appeng.api.networking.crafting.ICraftingPlan plan, appeng.api.networking.crafting.ICraftingSubmitResult result) {
+        if (enabled && plan instanceof com.lumina.twinstar.algorithm.ae2.PlanWrapper)
+            Twinstar.LOGGER.info("[雙星] submitJob {}{}", stage, result == null ? "" : "：成功=" + result.successful() + " 代碼=" + result.errorCode());
+    }
+
+    /** A plan of the hub reached the crafting service's submit (so what asked for it did go on after planning). */
+    public static void submitReceived(appeng.api.networking.crafting.ICraftingCPU target, appeng.api.networking.security.IActionSource source) {
+        if (enabled)
+            Twinstar.LOGGER.info("[雙星] 收到下單（{}）：指定 CPU={}", source.player().isPresent() ? "玩家" : "機器或介面", target == null ? "自動" : target.getClass().getSimpleName());
+    }
+
+    /** A plan sent to a CPU that was refused: what AE2 reports back (an interface asking for a stock gives no other sign). */
+    public static void submitRefused(appeng.api.networking.crafting.ICraftingPlan plan,
+                                     appeng.api.networking.crafting.ICraftingSubmitResult result, appeng.api.networking.security.IActionSource source) {
+        if (enabled && !result.successful())
+            Twinstar.LOGGER.info("[雙星] 下單被拒（{}）：{}，{}", source.player().isPresent() ? "玩家" : "機器或介面", result.errorCode(),
+                    result.errorDetail());
+    }
+
     static void jobStarted(Job job, ItemIndex index) {
         if (enabled)
             Twinstar.LOGGER.info("[雙星] 工作 #{} 開始：{} ×{}，{} 種樣板，佔用容量 {}", job.id, item(index, job.plan.target),
