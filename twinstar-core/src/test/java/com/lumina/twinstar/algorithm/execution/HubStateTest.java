@@ -113,6 +113,30 @@ class HubStateTest {
     }
 
     @Test
+    void cancelWithAFullNetworkLeavesOnlyTheStoredItems() {
+        Job job = job();
+        hub.restore(job, 0);
+        Stock full = new Stock() {
+            public Amount insert(Key key, Amount amount) {
+                return Amount.ZERO;
+            }
+
+            public Amount extract(Key key, Amount amount) {
+                return Amount.ZERO;
+            }
+
+            public boolean isInfinite(Key key) {
+                return false;
+            }
+        };
+        hub.cancel(job, new ExecutionEnv(index, full, null, null, p -> List.of(site), List.of(), null, 0, Long.MAX_VALUE, null));
+        // what did not fit waits for room; nothing is still "to be crafted"
+        assertEquals(Amount.of(8), job.inventory.get(0));
+        assertTrue(job.tasks().isEmpty());
+        assertTrue(job.drawLater().isEmpty());
+    }
+
+    @Test
     void shortSecondSlotRollsBackFirstSlotBeforeHalving() {
         Job job = job();
         job.inventory.set(1, Amount.of(6));
