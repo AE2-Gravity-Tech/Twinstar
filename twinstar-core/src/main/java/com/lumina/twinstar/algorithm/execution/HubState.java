@@ -1016,7 +1016,10 @@ public final class HubState {
                             late = true;
                             break;
                         }
-                        long take = most > 1 ? Math.min(Math.min(most, k - pushed), w.batchLimit) : 1;
+                        // asked again after a push: a place with a limit of runs a tick has less room now than it had, and a
+                        // push over it would be refused and halve the batch for nothing
+                        long room = most > 1 && pushed > 0 ? Math.max(1, prov.maxRuns(details, k - pushed)) : most;
+                        long take = most > 1 ? Math.min(Math.min(room, k - pushed), w.batchLimit) : 1;
                         boolean accepted;
                         if (fixed != null) {
                             while (!fixed.reserve(job, pat, take)) {
