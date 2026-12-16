@@ -29,6 +29,9 @@ class HubStateTest {
     private static final class Site implements PatternSite {
         boolean accept;
         int pushes;
+        /** runs it still takes this tick; negative: no limit */
+        long room = -1;
+        final java.util.List<Long> taken = new java.util.ArrayList<>();
 
         public int priority() {
             return 0;
@@ -43,7 +46,7 @@ class HubStateTest {
         }
 
         public long maxRuns(Object pattern, long wanted) {
-            return wanted;
+            return room < 0 ? wanted : Math.min(wanted, room);
         }
 
         public boolean push(Object pattern, List<Map<Key, Long>> inputs) {
@@ -60,6 +63,12 @@ class HubStateTest {
             }
             assertEquals(TestKeys.item(1), keys[1]);
             assertArrayEquals(new long[]{2 * runs, 3 * runs}, amounts);
+            if (room >= 0) {
+                if (runs > room)
+                    return false;
+                room -= runs;
+                taken.add(runs);
+            }
             return accept;
         }
     }
@@ -112,6 +121,26 @@ class HubStateTest {
         assertEquals(1, site.pushes);
         assertEquals(Amount.of(4), job.inventory.get(0));
         assertEquals(Amount.ZERO, job.inventory.get(1));
+    }
+
+    @Test
+    void aLimitPerTickDoesNotShrinkTheNextBatch() {
+        index.idOf(TestKeys.item(0));
+        index.idOf(TestKeys.item(1));
+        TestGraphs graph = new TestGraphs();
+        graph.pattern(b -> b.input(0, 2).input(1, 3).output(2, 1).source("pattern"));
+        graph.stock(0, 16).stock(1, 24);
+        var snap = graph.flush();
+        var plan = Planner.plan(snap, graph.stockSnapshot(), 2, Amount.of(8), new Overlay(), Deadline.NONE);
+        Job job = new Job(1, plan, snap, 0);
+        hub.restore(job, 0);
+        site.accept = true;
+        for (int tick = 0; tick < 2; tick++) {
+            site.room = 3;
+            assertEquals(Amount.of(3), hub.dispatchEven(job, new Task(0, 1, -1, Amount.of(8)), snap.pattern(0),
+                    Amount.of(8 - 3 * tick), env, Long.MAX_VALUE));
+        }
+        assertEquals(List.of(3L, 3L), site.taken);
     }
 
     @Test
