@@ -199,7 +199,7 @@ public final class TwinStarCpu implements ICraftingCPU {
             CraftingStatusEntry entry = new CraftingStatusEntry(serialOf.applyAsLong(key), key,
                     stored.get(id).saturatedLong(), active.get(id).saturatedLong(), pending.get(id).saturatedLong());
             // exact values beside AE2's longs; infinite = more of it is still drawn from an infinite source
-            ((BigStatusEntry) entry).twinstar$setBig(new BigStatusAmounts(stored.get(id).bigValue(),
+            ((BigStatusEntry) entry).twinstar$setBig(BigStatusAmounts.of(key, stored.get(id).bigValue(),
                     active.get(id).bigValue(), pending.get(id).bigValue(), later.get(id).signum() > 0,
                     lost.get(id).bigValue(), waiting.contains(id),
                     job.wasUnloaded() && active.get(id).signum() > 0, lacking.get(id).bigValue()));

@@ -29,6 +29,7 @@
   "gui.twinstar.order.amount": "数量",
   "gui.twinstar.order.options": "下单选项",
   "gui.twinstar.order.plan": "规划 →",
+  "gui.twinstar.order.huge": "数量极大，规划可能很慢、占用很多内存",
   "gui.twinstar.order.stock": "网络库存　%s",
   "gui.twinstar.order.infinite": "无限来源",
   "gui.twinstar.order.routes": "可合成路线　%s 条",

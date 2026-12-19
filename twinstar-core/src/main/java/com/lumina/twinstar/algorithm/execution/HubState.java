@@ -1293,11 +1293,28 @@ public final class HubState {
         job.outstanding.forEach(expected::sub);
         job.outstanding.clear();
         job.outstandingSince.clear();
+        dropWork(job);
         returnInventory(job, env);
         release(job, job.occupancy);
         if (job.inventory.isEmpty())
             job.finished = true;
         jobs.removeIf(j -> j.finished);
+    }
+
+    /**
+     * Nothing of a cancelled job is made or drawn any more. A full network can keep it alive holding what did not fit, and
+     * its screen must show only that: with its tasks still listed the cancel looked as if it had not happened.
+     */
+    private void dropWork(Job job) {
+        job.virtualItems();     // read from the tasks, and needed to drop the marks when the inventory goes back
+        job.tasks.clear();
+        job.ready.clear();
+        job.waitingOn.clear();
+        job.retry.clear();
+        job.drawLater.clear();
+        job.machineLost.clear();
+        job.waitingPatterns.clear();
+        job.stuck.clear();
     }
 
     /** True when all of it went in (a full network keeps the rest in the job for the next tick). */

@@ -1,5 +1,6 @@
 package com.lumina.twinstar.client.ui;
 
+import com.lumina.corelib.util.AmountText;
 import appeng.api.client.AEKeyRendering;
 import appeng.api.stacks.AEKey;
 import com.lumina.twinstar.order.PlanView;
@@ -144,7 +145,7 @@ public final class PlanUI {
      */
     public static String fieldText(String baseUnits, int perUnit) {
         try {
-            return displayText(new BigDecimal(new BigInteger(baseUnits)).divide(BigDecimal.valueOf(Math.max(1, perUnit))));
+            return displayText(new BigDecimal(AmountText.parse(baseUnits)).divide(BigDecimal.valueOf(Math.max(1, perUnit))));
         } catch (ArithmeticException | NumberFormatException e) {
             return "1";
         }
