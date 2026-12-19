@@ -91,7 +91,7 @@ public record TerminalTabs(Supplier<Screen> back, Map<AEKey, Long> stored) {
     /** The 16x16 button on the terminal's toolbar. */
     static Button button(Runnable onPress) {
         Button b = new Button(0, 0, 16, 16, Component.translatable("gui.twinstar.network.open"), btn -> onPress.run(),
-                supplier -> supplier.get()) {
+                java.util.function.Supplier::get) {
             @Override
             protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
                 // AE2's toolbar background lies at z 1: above it, like AE2's own icons
