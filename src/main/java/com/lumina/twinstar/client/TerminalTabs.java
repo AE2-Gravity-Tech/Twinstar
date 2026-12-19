@@ -90,7 +90,21 @@ public record TerminalTabs(Supplier<Screen> back, Map<AEKey, Long> stored) {
 
     /** The 16x16 button on the terminal's toolbar. */
     static Button button(Runnable onPress) {
-        return ToolbarButton.create(0, 0, "gui.twinstar.network.open", onPress, ICON, "gui.twinstar.network.open.tooltip");
+        Button b = new Button(0, 0, 16, 16, Component.translatable("gui.twinstar.network.open"), btn -> onPress.run(),
+                java.util.function.Supplier::get) {
+            @Override
+            protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+                // AE2's toolbar background lies at z 1: above it, like AE2's own icons
+                g.pose().pushPose();
+                g.pose().translate(0, 0, 10);
+                g.fill(getX(), getY(), getX() + width, getY() + height, isHoveredOrFocused() ? 0xFFA082F0 : 0xFF4E4474);
+                g.fill(getX() + 1, getY() + 1, getX() + width - 1, getY() + height - 1, isHoveredOrFocused() ? 0xFF2C2642 : 0xFF1E1C2C);
+                PixelIcon.draw(g, ICON, getX() + 4, getY() + 4, 0xFFDEDEEA);
+                g.pose().popPose();
+            }
+        };
+        b.setTooltip(Tooltip.create(Component.translatable("gui.twinstar.network.open.tooltip")));
+        return b;
     }
 
     /** For the terminal mixin. */

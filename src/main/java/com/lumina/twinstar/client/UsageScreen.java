@@ -115,7 +115,21 @@ public class UsageScreen extends Screen implements KeyHover {
 
     /** A 16x16 button for other screens' toolbars that opens this one. */
     public static Button button(int x, int y, Runnable onPress) {
-        return ToolbarButton.create(x, y, "gui.twinstar.usage.open", onPress, ICON, "gui.twinstar.usage.open.tooltip");
+        Button b = new Button(x, y, 16, 16, Component.translatable("gui.twinstar.usage.open"), btn -> onPress.run(),
+                java.util.function.Supplier::get) {
+            @Override
+            protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+                // AE2's toolbar background lies at z 1: above it, like AE2's own icons
+                g.pose().pushPose();
+                g.pose().translate(0, 0, 10);
+                g.fill(getX(), getY(), getX() + width, getY() + height, isHoveredOrFocused() ? 0xFFA082F0 : 0xFF4E4474);
+                g.fill(getX() + 1, getY() + 1, getX() + width - 1, getY() + height - 1, isHoveredOrFocused() ? 0xFF2C2642 : 0xFF1E1C2C);
+                PixelIcon.draw(g, ICON, getX() + 4, getY() + 4, 0xFFDEDEEA);
+                g.pose().popPose();
+            }
+        };
+        b.setTooltip(Tooltip.create(Component.translatable("gui.twinstar.usage.open.tooltip")));
+        return b;
     }
 
     @Override
