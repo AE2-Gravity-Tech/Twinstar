@@ -59,7 +59,7 @@ public class TheoryScreen extends Screen implements KeyHover {
     /** A 16x16 button for other screens' toolbars that opens this one. */
     public static Button button(int x, int y, Runnable onPress) {
         Button b = new Button(x, y, 16, 16, Component.translatable("gui.twinstar.theory.open"), btn -> onPress.run(),
-                java.util.function.Supplier::get) {
+                supplier -> supplier.get()) {
             @Override
             protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
                 // AE2's toolbar background lies at z 1: above it, like AE2's own icons
