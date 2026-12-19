@@ -1,5 +1,6 @@
 package com.lumina.twinstar.client.ui;
 
+import com.lumina.corelib.util.AmountText;
 import appeng.api.client.AEKeyRendering;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
@@ -39,6 +40,12 @@ import java.util.List;
  */
 public class OrderUI {
     public static final int WIDTH = 178, HEIGHT = 240;
+    /** the text last asked about, the text seen last tick and for how long it has stayed, the +/- result taken in */
+    private String sentText = null;
+    private String lastSeen = "";
+    private int idleTicks;
+    private int appliedStep;
+    private static final int CHECK_DELAY_TICKS = 4;
     private static final int TEXT = 0xFFDEDEEA, DIM = 0xFF8C8CA2, GOOD = 0xFF78E296, BUSY = 0xFFF0B060,
             BAD = 0xFFFF7474, CURSOR = 0xFFA082F0;
     private static final long[] STEPS_1000 = {1, 10, 100, 1000};
@@ -220,19 +227,20 @@ public class OrderUI {
             }
             // the item and the starting amount may arrive in either order: follow the amount once it changes
             if (!menu.initialAmount.equals(appliedInitialAmount)) {
-                field.setText(fieldText(menu.initialAmount, amountPerUnit));
+                field.setText(menu.initialAmount);
                 appliedInitialAmount = menu.initialAmount;
                 selectPending = true;
             }
             stock.setText(menu.infinite ? Component.translatable("gui.twinstar.order.infinite").withColor(GOOD)
-                    : Component.translatable("gui.twinstar.order.stock", shortAmount(menu.stock, key)));
+                    : Component.translatable("gui.twinstar.order.stock", menu.stockShort));
             stock.style(s -> s.tooltips(menu.infinite ? new Component[0]
-                    : new Component[]{Component.literal(fullAmount(menu.stock, key))}));
+                    : new Component[]{Component.literal(menu.stockFull)}));
         }
         routes.setText(menu.routes > 0 ? Component.translatable("gui.twinstar.order.routes", menu.routes)
                 : Component.translatable("gui.twinstar.order.no_routes").withColor(DIM));
-        engine.setText(Component.translatable(menu.upToDate ? "gui.twinstar.order.up_to_date" : "gui.twinstar.order.updating")
-                .withColor(menu.upToDate ? GOOD : BUSY));
+        engine.setText(isHuge() ? Component.translatable("gui.twinstar.order.huge").withColor(BUSY)
+                : Component.translatable(menu.upToDate ? "gui.twinstar.order.up_to_date" : "gui.twinstar.order.updating")
+                        .withColor(menu.upToDate ? GOOD : BUSY));
         engine.style(s -> s.tooltips(Component.translatable(menu.upToDate
                 ? "gui.twinstar.order.up_to_date.tooltip" : "gui.twinstar.order.updating.tooltip")));
         boolean shift = Screen.hasShiftDown() || Screen.hasControlDown();
@@ -243,6 +251,8 @@ public class OrderUI {
                 stepCaptions.get(i).setText(Component.literal((s > 0 ? "+" : "") + s));
             }
         }
+        followServer();
+        validate();
         next.setActive(isValid());
         if (selectPending && appliedInitialAmount != null)
             focusAmount();
@@ -276,24 +286,45 @@ public class OrderUI {
         return true;
     }
 
-    // ── amount ──
+    // ── amount (the server judges and works out; this only draws what it says) ──
 
-    /** The entered amount in base units; null if it is not a whole amount. */
-    private @Nullable BigInteger exactValue() {
-        BigDecimal v = AmountParser.parse(field.getValue());
-        if (v == null)
-            return null;
-        BigDecimal base = v.multiply(BigDecimal.valueOf(amountPerUnit)).stripTrailingZeros();
-        return base.scale() > 0 ? null : base.toBigInteger();
+    private String fieldText() {
+        return field.getValue();
     }
 
+    /** The server found the text in the field to be an amount to order. */
     private boolean isValid() {
-        BigInteger v = exactValue();
-        return v != null && v.signum() > 0 && v.compareTo(AmountParser.MAX_EXTERNAL) <= 0;
+        return menu.verdict > 0 && menu.checked.equals(fieldText());
     }
 
     private void validate() {
-        field.textFieldStyle(s -> s.textColor(isValid() ? TEXT : BAD));
+        field.textFieldStyle(s -> s.textColor(isRejected() ? BAD : TEXT));
+    }
+
+    /** A number the order screen warns about: planning it may be slow and heavy. */
+    private boolean isHuge() {
+        return menu.verdict == 2 && menu.checked.equals(fieldText());
+    }
+
+    /** The server said the text is no amount (a text it has not judged yet is not red). */
+    private boolean isRejected() {
+        return menu.verdict == 0 && menu.checked.equals(fieldText());
+    }
+
+    /** Asks the server about the field once the player has paused typing, and takes in a +/- result. */
+    private void followServer() {
+        String text = fieldText();
+        if (!text.equals(lastSeen)) {
+            lastSeen = text;
+            idleTicks = 0;
+        } else if (!text.equals(sentText) && ++idleTicks >= CHECK_DELAY_TICKS) {
+            sentText = text;
+            menu.check(text);
+        }
+        if (menu.stepSeq != appliedStep) {
+            appliedStep = menu.stepSeq;
+            field.setText(menu.stepped);
+        }
     }
 
     private long step(int index) {
@@ -301,74 +332,19 @@ public class OrderUI {
         return index < 4 ? s : -s;
     }
 
-    /**
-     * Adds a step in displayed units, as AE2's amount buttons do: kept between 1 and the order
-     * limit, and from exactly 1 a step larger than 1 replaces it (1, +1000 gives 1000, not 1001).
-     */
+    /** A +/- button: the server adds the step to the text and sends the new text back. */
     private void addSteps(int index) {
-        BigDecimal current = AmountParser.parse(field.getValue());
-        if (current == null)
-            current = BigDecimal.ZERO;
-        long delta = step(index);
-        BigDecimal next = current.add(BigDecimal.valueOf(delta));
-        BigDecimal max = new BigDecimal(AmountParser.MAX);
-        if (next.compareTo(BigDecimal.ONE) < 0)
-            next = BigDecimal.ONE;
-        else if (next.compareTo(max) > 0)
-            next = max;
-        else if (current.compareTo(BigDecimal.ONE) == 0 && delta > 1)
-            next = next.subtract(BigDecimal.ONE);
-        field.setText(displayText(next));
-    }
-
-    /**
-     * An amount (base units, decimal text) as the field shows it: plain for a readable number, else
-     * as mantissa and exponent ({@code 1e10000}), which the field reads back exactly.
-     */
-    static String fieldText(String baseUnits, int perUnit) {
-        try {
-            return displayText(new BigDecimal(new BigInteger(baseUnits)).divide(BigDecimal.valueOf(Math.max(1, perUnit))));
-        } catch (ArithmeticException | NumberFormatException e) {
-            return "1";
-        }
-    }
-
-    private static String displayText(BigDecimal v) {
-        v = v.stripTrailingZeros();
-        int exponent = -v.scale();
-        return exponent >= 6 && v.precision() <= 20 ? v.unscaledValue() + "e" + exponent : v.toPlainString();
-    }
-
-    private static String shortAmount(String baseUnits, AEKey key) {
-        try {
-            return BigAmountFormat.shortForm(new BigInteger(baseUnits), key.getAmountPerUnit(), unit(key));
-        } catch (NumberFormatException e) {
-            return baseUnits;
-        }
-    }
-
-    private static String fullAmount(String baseUnits, AEKey key) {
-        try {
-            return BigAmountFormat.fullForm(new BigInteger(baseUnits), key.getAmountPerUnit(), unit(key));
-        } catch (NumberFormatException e) {
-            return baseUnits;
-        }
-    }
-
-    private static String unit(AEKey key) {
-        return key.getUnitSymbol() != null ? key.getUnitSymbol() : "";
+        menu.step(new OrderMenu.Step(fieldText(), step(index)));
     }
 
     // ── actions ──
 
     private void confirm() {
-        BigInteger v = exactValue();
-        if (v != null && isValid())
-            menu.confirm(new OrderMenu.Request(v.toString(), craftMissing.isOn(), bestEffort.isOn(), autoStart.isOn()));
+        if (isValid())
+            menu.confirm(new OrderMenu.Request(fieldText(), craftMissing.isOn(), bestEffort.isOn(), autoStart.isOn()));
     }
 
     private void useOriginal() {
-        BigInteger v = exactValue();
-        menu.useOriginal(v != null ? v.toString() : "1");
+        menu.useOriginal(fieldText());
     }
 }

@@ -25,6 +25,7 @@
   "gui.twinstar.order.amount": "Amount",
   "gui.twinstar.order.options": "Options",
   "gui.twinstar.order.plan": "Plan →",
+  "gui.twinstar.order.huge": "Huge amount: planning may be slow",
   "gui.twinstar.order.stock": "In network: %s",
   "gui.twinstar.order.infinite": "Infinite source",
   "gui.twinstar.order.routes": "%s crafting route(s)",

@@ -38,7 +38,7 @@ public abstract class CraftingStatusTableRendererMixin {
         List<Component> tip = new ArrayList<>(AEKeyRendering.getTooltip(entry.getWhat()));
         tip.addAll(twinstar$lines(entry.getWhat(), big, true));
         if (big.infinite())
-            tip.add(Component.translatable("gui.twinstar.infinite_drawing", AmountText.format(entry.getWhat(), big.stored(), true)));
+            tip.add(Component.translatable("gui.twinstar.infinite_drawing", big.stored().full()));
         cir.setReturnValue(tip);
     }
 
@@ -47,17 +47,17 @@ public abstract class CraftingStatusTableRendererMixin {
         List<Component> lines = new ArrayList<>(3);
         if (big.infinite())
             lines.add(GuiText.FromStorage.text(Component.translatable("gui.twinstar.infinite")));
-        else if (big.stored().signum() > 0)
-            lines.add(GuiText.FromStorage.text(AmountText.format(what, big.stored(), full)));
-        if (big.active().signum() > 0)
-            lines.add(GuiText.Crafting.text(AmountText.format(what, big.active(), full)));
-        if (big.pending().signum() > 0)
-            lines.add(GuiText.Scheduled.text(AmountText.format(what, big.pending(), full)));
-        if (big.machineLost().signum() > 0)
-            lines.add(Component.translatable("gui.twinstar.machine_lost", big.machineLost().toString())
+        else if (big.stored().present())
+            lines.add(GuiText.FromStorage.text(big.stored().text(full)));
+        if (big.active().present())
+            lines.add(GuiText.Crafting.text(big.active().text(full)));
+        if (big.pending().present())
+            lines.add(GuiText.Scheduled.text(big.pending().text(full)));
+        if (!big.machineLost().isEmpty())
+            lines.add(Component.translatable("gui.twinstar.machine_lost", big.machineLost())
                     .withStyle(net.minecraft.ChatFormatting.RED));
-        if (big.shortage().signum() > 0)
-            lines.add(Component.translatable("gui.twinstar.shortage", AmountText.format(what, big.shortage(), full))
+        if (big.shortage().present())
+            lines.add(Component.translatable("gui.twinstar.shortage", big.shortage().text(full))
                     .withStyle(net.minecraft.ChatFormatting.GOLD));
         if (big.waitingPattern())
             lines.add(Component.translatable("gui.twinstar.waiting_pattern").withStyle(net.minecraft.ChatFormatting.RED));

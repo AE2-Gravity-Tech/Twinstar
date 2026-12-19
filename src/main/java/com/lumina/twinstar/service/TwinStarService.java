@@ -666,9 +666,9 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             applyPatternChanges();
             theory.applyStock(taken);
             Snapshot snap = flushed(theory.flush(), "下單前");
-            // the time limit is for planning: bringing the theory layer up to date (a full rebuild
+            // planning has no time limit (the player was warned about a huge order); bringing the theory layer up to date (a full rebuild
             // after many pattern changes) can take longer than that on a big pack and is not planning
-            Deadline deadline = Deadline.startingNow();
+            Deadline deadline = Deadline.NONE;
             long t0 = System.nanoTime();
             Overlay restricted = withoutMissingMachines(snap, machinesHere, marked);
             OrderResult r = Planner.order(snap, stock, target, amount, mode, free, restricted, deadline);
@@ -922,10 +922,17 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     }
 
     /**
-     * Stands for "unlimited" where an amount is needed: 2^(2^16) ≈ 10^19728, beyond any order
-     * (at most {@link com.lumina.corelib.util.AmountParser#MAX_EXTERNAL}) times what its intermediates multiply it by.
+     * Stands for "unlimited" where an amount is needed: 2^(2^23) ≈ 10^2525222, beyond any order
+     * (any order, see {@link #growUnlimited}) times what its intermediates multiply it by.
      */
-    private static final Amount UNLIMITED_CAPACITY = Amount.of(BigInteger.ONE.shiftLeft(1 << 16));
+    private static volatile Amount UNLIMITED_CAPACITY = Amount.of(BigInteger.ONE.shiftLeft(1 << 16));
+
+    /** Makes the "unlimited" stand-in larger than an order of {@code amount} (and what its intermediates multiply it by). */
+    public static synchronized void growUnlimited(BigInteger amount) {
+        int bits = (int) Math.min(Integer.MAX_VALUE - 64, 3L * amount.bitLength());
+        if (UNLIMITED_CAPACITY.bigValue().bitLength() < bits)
+            UNLIMITED_CAPACITY = Amount.of(BigInteger.ONE.shiftLeft(bits));
+    }
 
     /** A job is done: the player who ordered it (when online) gets a notice at the top left of the screen. */
     private void tellDone(Job job) {
@@ -938,7 +945,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             return;
         long seconds = Math.max(0, (System.nanoTime() - job.startNanos()) / 1_000_000_000L);
         net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(p,
-                new com.lumina.twinstar.order.JobDonePacket(key, job.plan.amount.toString(), seconds));
+                new com.lumina.twinstar.order.JobDonePacket(key, job.plan.amount.isBig() ? com.lumina.corelib.util.BigAmountFormat.unitForm(job.plan.amount.bigValue()) : job.plan.amount.toString(), seconds));
     }
 
     /** A forced order gave up waiting for its materials: the player who ordered it (when online) is told. */
@@ -1165,7 +1172,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     private static OrderResult bestWithMachinesMarked(Snapshot snap, StockSnapshot stock, int target, Amount amount,
                                                       OrderMode mode, Amount free, Overlay restricted, Overlay marked,
                                                       OrderResult without) {
-        OrderResult r = Planner.order(snap, stock, target, amount, mode, free, marked.copy(), Deadline.startingNow());
+        OrderResult r = Planner.order(snap, stock, target, amount, mode, free, marked.copy(), Deadline.NONE);
         if (!(r instanceof OrderResult.Accepted a))
             return without;
         Map<Integer, Integer> lacking = new LinkedHashMap<>();

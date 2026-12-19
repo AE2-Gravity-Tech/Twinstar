@@ -1,5 +1,6 @@
 package com.lumina.twinstar.client.ui;
 
+import com.lumina.corelib.util.AmountText;
 import appeng.api.client.AEKeyRendering;
 import appeng.api.stacks.AEKey;
 import com.lumina.corelib.util.BigAmountFormat;
@@ -101,6 +102,11 @@ public final class PlanUI {
 
     /** An amount (base units, decimal text) as a field shows it. */
     public static String fieldText(String baseUnits, int perUnit) {
-        return OrderUI.fieldText(baseUnits, perUnit);
+        try {
+            return com.lumina.corelib.util.AmountParser.displayText(new java.math.BigDecimal(
+                    com.lumina.corelib.util.AmountText.parse(baseUnits)).divide(java.math.BigDecimal.valueOf(Math.max(1, perUnit))));
+        } catch (ArithmeticException | NumberFormatException e) {
+            return "1";
+        }
     }
 }
