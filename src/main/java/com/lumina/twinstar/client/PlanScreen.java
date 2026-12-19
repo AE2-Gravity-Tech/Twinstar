@@ -1,5 +1,6 @@
 package com.lumina.twinstar.client;
 
+import com.lumina.corelib.util.AmountText;
 import appeng.api.client.AEKeyRendering;
 import appeng.api.stacks.AEKey;
 import appeng.client.gui.implementations.AESubScreen;
@@ -821,11 +822,9 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
         PlanView view = shownView;
         if (view == null || selected == null)
             return;
-        int perUnit = Math.max(1, selected.getAmountPerUnit());
+        // sent as typed: the server works the amount out; anything that is not a number ("all", empty) keeps it whole
         BigDecimal v = AmountParser.parse(keepBox.getValue());
-        // anything that is not a number ("all", empty) keeps it whole
-        String amount = v == null || v.signum() < 0 ? ""
-                : v.multiply(BigDecimal.valueOf(perUnit)).setScale(0, RoundingMode.CEILING).toBigInteger().toString();
+        String amount = v == null || v.signum() < 0 ? "" : keepBox.getValue();
         for (int index : cards)
             if (view.rows().get(index).key().equals(selected))
                 menu.mark(new PlanMenu.MarkRequest(index, ItemMark.KEEP.ordinal(), amount));

@@ -42,7 +42,7 @@ public final class OrderFlow {
     public static void startTwinStar(ServerPlayer player, @Nullable IGrid grid, @Nullable MenuHostLocator locator,
                                      Runnable back, AEKey what, BigInteger amount, boolean craftMissingAmount,
                                      boolean bestEffort, boolean autoStart) {
-        if (locator == null || amount.compareTo(AmountParser.MAX_EXTERNAL) > 0)
+        if (locator == null || AmountParser.beyondLimit(amount))
             return;
         if (!hasHub(grid)) {
             player.sendSystemMessage(Component.translatable("message.twinstar.order_needs_hub"));
@@ -56,6 +56,7 @@ public final class OrderFlow {
             back.run();
             return;
         }
+        TwinStarService.growUnlimited(amount);
         PlanMenu.open(player, locator, what, amount, bestEffort, autoStart);
     }
 
