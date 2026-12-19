@@ -1,5 +1,7 @@
 package com.lumina.twinstar.order;
 
+import com.lumina.corelib.util.AmountParser;
+import com.lumina.corelib.util.AmountText;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingPlan;
@@ -222,13 +224,11 @@ public class PlanMenu extends AEBaseMenu implements ISubMenu {
             marks.put(key, mark);
         keep.remove(key);
         if (mark == ItemMark.KEEP && request.keep() != null && !request.keep().isEmpty()) {
-            try {
-                BigInteger n = new BigInteger(request.keep());
-                if (n.signum() >= 0)
-                    keep.put(key, n);
-            } catch (NumberFormatException ignored) {
-                // kept whole
-            }
+            // the text as the player typed it; one that is no amount keeps it whole
+            BigInteger n = AmountParser.parseBaseUnits(request.keep(), Math.max(1, key.getAmountPerUnit()),
+                    java.math.RoundingMode.CEILING);
+            if (n != null)
+                keep.put(key, n);
         }
         if (!isServerSide()) {
             view = null;

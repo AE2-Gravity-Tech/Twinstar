@@ -29,6 +29,7 @@
   "gui.twinstar.order.amount": "數量",
   "gui.twinstar.order.options": "下單選項",
   "gui.twinstar.order.plan": "規劃 →",
+  "gui.twinstar.order.huge": "數量極大，規劃可能很慢、佔用很多記憶體",
   "gui.twinstar.order.stock": "網路庫存　%s",
   "gui.twinstar.order.infinite": "無限來源",
   "gui.twinstar.order.routes": "可合成路線　%s 條",

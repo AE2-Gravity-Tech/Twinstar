@@ -1,5 +1,6 @@
 package com.lumina.twinstar.client;
 
+import com.lumina.corelib.util.AmountText;
 import appeng.api.client.AEKeyRendering;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
@@ -38,6 +39,12 @@ import java.util.Optional;
  */
 public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements KeyHover {
     public static final int WIDTH = 178, HEIGHT = 240;
+    /** the text last asked about, the text seen last tick and for how long it has stayed, the +/- result taken in */
+    private String sentText = null;
+    private String lastSeen = "";
+    private int idleTicks;
+    private int appliedStep;
+    private static final int CHECK_DELAY_TICKS = 4;
     private static final int BAD = 0xFFFF7474, BUSY = 0xFFF0B060, GOOD = 0xFF78E296, DIM = 0xFF8C8CA2, TEXT = 0xFFDEDEEA;
     private static final long[] STEPS_1000 = {1, 10, 100, 1000};
     private static final long[] STEPS_64 = {1, 16, 32, 64};
@@ -102,7 +109,7 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
         field.setValue(fieldValue);
         field.setResponder(text -> {
             fieldValue = text;
-            field.setTextColor(isValid() ? TEXT : BAD);
+            field.setTextColor(isRejected() ? BAD : TEXT);
         });
         addRenderableWidget(field);
         setFocused(field);          // typing goes into it at once (refresh() selects it when the amount is known)
@@ -142,7 +149,7 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
             }
             // the item and the starting amount may arrive in either order: follow the amount once it changes
             if (!menu.initialAmount.equals(appliedInitialAmount)) {
-                field.setValue(PlanUI.fieldText(menu.initialAmount, amountPerUnit));
+                field.setValue(menu.initialAmount);
                 appliedInitialAmount = menu.initialAmount;
                 selectPending = true;
             }
@@ -151,6 +158,8 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
         if (shift != shiftSteps)
             updateCaptions();
         shiftSteps = shift;
+        followServer();
+        field.setTextColor(isRejected() ? BAD : TEXT);
         next.active = isValid();
         if (selectPending && appliedInitialAmount != null)
             focusAmount();
@@ -198,13 +207,14 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
             int tx = x + 32, room = 134;
             g.drawString(font, font.plainSubstrByWidth(AEKeyRendering.getDisplayName(key).getString(), room), tx, y + 36, TEXT, false);
             Component stock = menu.infinite ? PlanUI.coloured(Component.translatable("gui.twinstar.order.infinite"), GOOD)
-                    : Component.translatable("gui.twinstar.order.stock", shortAmount(menu.stock, key));
+                    : Component.translatable("gui.twinstar.order.stock", menu.stockShort);
             g.drawString(font, stock, tx, y + 47, TEXT, false);
         }
         Component routes = menu.routes > 0 ? Component.translatable("gui.twinstar.order.routes", menu.routes)
                 : PlanUI.coloured(Component.translatable("gui.twinstar.order.no_routes"), DIM);
         g.drawString(font, routes, x + 32, y + 58, TEXT, false);
-        g.drawString(font, PlanUI.coloured(Component.translatable(menu.upToDate ? "gui.twinstar.order.up_to_date"
+        g.drawString(font, isHuge() ? PlanUI.coloured(Component.translatable("gui.twinstar.order.huge"), BUSY)
+                : PlanUI.coloured(Component.translatable(menu.upToDate ? "gui.twinstar.order.up_to_date"
                 : "gui.twinstar.order.updating"), menu.upToDate ? GOOD : BUSY), x + 32, y + 69, TEXT, false);
 
         g.drawString(font, Component.translatable("gui.twinstar.order.amount"), x + 7, y + 82, TEXT, false);
@@ -228,7 +238,7 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
             if (UiKit.inside(mouseX, mouseY, leftPos + 10, topPos + 36, 18, 18))
                 g.renderTooltip(font, AEKeyRendering.getTooltip(key), Optional.empty(), mouseX, mouseY);
             else if (!menu.infinite && UiKit.inside(mouseX, mouseY, leftPos + 32, topPos + 47, 134, 10))
-                g.renderTooltip(font, List.of(Component.literal(fullAmount(menu.stock, key))), Optional.empty(), mouseX, mouseY);
+                g.renderTooltip(font, List.of(Component.literal(menu.stockFull)), Optional.empty(), mouseX, mouseY);
         }
         if (UiKit.inside(mouseX, mouseY, leftPos + 32, topPos + 69, 134, 10))
             g.renderTooltip(font, List.of(Component.translatable(menu.upToDate
@@ -263,20 +273,41 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
         selectPending = false;
     }
 
-    // ── amount ──
+    // ── amount (the server judges and works out; this only draws what it says) ──
 
-    /** The entered amount in base units; null if it is not a whole amount. */
-    private @Nullable BigInteger exactValue() {
-        BigDecimal v = AmountParser.parse(fieldValue);
-        if (v == null)
-            return null;
-        BigDecimal base = v.multiply(BigDecimal.valueOf(amountPerUnit)).stripTrailingZeros();
-        return base.scale() > 0 ? null : base.toBigInteger();
+    private String fieldText() {
+        return fieldValue;
     }
 
+    /** The server found the text in the field to be an amount to order. */
     private boolean isValid() {
-        BigInteger v = exactValue();
-        return v != null && v.signum() > 0 && v.compareTo(AmountParser.MAX_EXTERNAL) <= 0;
+        return menu.verdict > 0 && menu.checked.equals(fieldText());
+    }
+
+    /** A number the order screen warns about: planning it may be slow and heavy. */
+    private boolean isHuge() {
+        return menu.verdict == 2 && menu.checked.equals(fieldText());
+    }
+
+    /** The server said the text is no amount (a text it has not judged yet is not red). */
+    private boolean isRejected() {
+        return menu.verdict == 0 && menu.checked.equals(fieldText());
+    }
+
+    /** Asks the server about the field once the player has paused typing, and takes in a +/- result. */
+    private void followServer() {
+        String text = fieldText();
+        if (!text.equals(lastSeen)) {
+            lastSeen = text;
+            idleTicks = 0;
+        } else if (!text.equals(sentText) && ++idleTicks >= CHECK_DELAY_TICKS) {
+            sentText = text;
+            menu.check(text);
+        }
+        if (menu.stepSeq != appliedStep) {
+            appliedStep = menu.stepSeq;
+            field.setValue(menu.stepped);
+        }
     }
 
     private long step(int index) {
@@ -284,56 +315,19 @@ public class OrderScreen extends AbstractContainerScreen<OrderMenu> implements K
         return index < 4 ? s : -s;
     }
 
-    /**
-     * Adds a step in displayed units, as AE2's amount buttons do: kept between 1 and the order
-     * limit, and from exactly 1 a step larger than 1 replaces it (1, +1000 gives 1000, not 1001).
-     */
+    /** A +/- button: the server adds the step to the text and sends the new text back. */
     private void addSteps(int index) {
-        BigDecimal current = AmountParser.parse(fieldValue);
-        if (current == null)
-            current = BigDecimal.ZERO;
-        long delta = step(index);
-        BigDecimal next = current.add(BigDecimal.valueOf(delta));
-        BigDecimal max = new BigDecimal(AmountParser.MAX);
-        if (next.compareTo(BigDecimal.ONE) < 0)
-            next = BigDecimal.ONE;
-        else if (next.compareTo(max) > 0)
-            next = max;
-        else if (current.compareTo(BigDecimal.ONE) == 0 && delta > 1)
-            next = next.subtract(BigDecimal.ONE);
-        field.setValue(PlanUI.displayText(next));
-    }
-
-    private static String shortAmount(String baseUnits, AEKey key) {
-        try {
-            return BigAmountFormat.shortForm(new BigInteger(baseUnits), key.getAmountPerUnit(), unit(key));
-        } catch (NumberFormatException e) {
-            return baseUnits;
-        }
-    }
-
-    private static String fullAmount(String baseUnits, AEKey key) {
-        try {
-            return BigAmountFormat.fullForm(new BigInteger(baseUnits), key.getAmountPerUnit(), unit(key));
-        } catch (NumberFormatException e) {
-            return baseUnits;
-        }
-    }
-
-    private static String unit(AEKey key) {
-        return key.getUnitSymbol() != null ? key.getUnitSymbol() : "";
+        menu.step(new OrderMenu.Step(fieldText(), step(index)));
     }
 
     // ── actions ──
 
     private void confirm() {
-        BigInteger v = exactValue();
-        if (v != null && isValid())
-            menu.confirm(new OrderMenu.Request(v.toString(), craftMissing.isOn(), bestEffort.isOn(), autoStart.isOn()));
+        if (isValid())
+            menu.confirm(new OrderMenu.Request(fieldText(), craftMissing.isOn(), bestEffort.isOn(), autoStart.isOn()));
     }
 
     private void useOriginal() {
-        BigInteger v = exactValue();
-        menu.useOriginal(v != null ? v.toString() : "1");
+        menu.useOriginal(fieldText());
     }
 }
