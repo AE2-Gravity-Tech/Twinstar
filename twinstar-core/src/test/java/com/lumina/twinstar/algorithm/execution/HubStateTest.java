@@ -6,6 +6,7 @@ import com.lumina.twinstar.algorithm.TestGraphs;
 import com.lumina.twinstar.algorithm.model.Amount;
 import com.lumina.twinstar.algorithm.model.Deadline;
 import com.lumina.twinstar.algorithm.model.Overlay;
+import com.lumina.twinstar.algorithm.model.PatternLocation;
 import com.lumina.twinstar.algorithm.planning.Planner;
 import com.lumina.twinstar.port.PatternSite;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,12 @@ class HubStateTest {
 
     private static final class Site implements PatternSite {
         boolean accept;
+
+        @Override
+        public ReusableBatch prepareReusable(Object pattern, long wanted) {
+            return new ReusableBatch(Math.min(3, wanted), () -> accept);
+        }
+
         int pushes;
         /** runs it still takes this tick; negative: no limit */
         long room = -1;
@@ -56,6 +63,11 @@ class HubStateTest {
         public boolean pushFixed(Object pattern, Key[] keys, long[] amounts, long runs) {
             pushes++;
             assertEquals(TestKeys.item(0), keys[0]);
+            if ("template".equals(pattern)) {
+                assertArrayEquals(new long[]{7 * runs, runs, runs}, amounts);
+                taken.add(runs);
+                return true;
+            }
             if ("large".equals(pattern)) {
                 assertEquals(1, runs);
                 assertArrayEquals(new long[]{Long.MAX_VALUE}, amounts);
@@ -87,6 +99,66 @@ class HubStateTest {
     private Amount send(Job job) {
         return hub.dispatchEven(job, new Task(0, 1, -1, Amount.of(4)), job.snap.pattern(0), Amount.of(4),
                 env, Long.MAX_VALUE);
+    }
+
+    @Test
+    void returnedInputIsReservedOnceAndReturnedOnceForTheAcceptedBatch() {
+        index.idOf(TestKeys.item(0));
+        index.idOf(TestKeys.item(1));
+        TestGraphs graph = new TestGraphs();
+        graph.pattern(b -> b.input(0, 2).container(1, 1).output(2, 4)
+                .where(PatternLocation.EXTERNAL_CRAFT).source("reusable"));
+        graph.stock(0, 8).stock(1, 1);
+        var snap = graph.flush();
+        var plan = Planner.plan(snap, graph.stockSnapshot(), 2, Amount.of(16), new Overlay(), Deadline.NONE);
+        Job job = new Job(1, plan, snap, 0);
+        hub.restore(job, 0);
+        var before = job.occupancy;
+        var tick = new ExecutionEnv(index, null, (amount, simulate) -> amount, null,
+                p -> List.of(site), List.of(), null, 0, 1_000_000_000L, null);
+        hub.hubTick(tick);
+        assertEquals(Amount.of(8), job.inventory.get(0));
+        assertEquals(Amount.ONE, job.inventory.get(1));
+        assertEquals(before, job.occupancy);
+        assertFalse(hub.isRequestingAny());
+
+        site.accept = true;
+        hub.hubTick(tick);
+        assertEquals(Amount.of(2), job.inventory.get(0));
+        assertEquals(Amount.ZERO, job.inventory.get(1));
+        assertEquals(before.sub(Amount.of(10)), hub.used);
+        assertEquals(Amount.ONE, hub.requestedAmount(1));
+        assertEquals(Amount.of(12), hub.requestedAmount(2));
+        assertEquals(0, site.pushes);
+    }
+
+    @Test
+    void externalTemplateDuplicationReusesTheSeedAfterEachDelivery() {
+        for (int item = 0; item < 3; item++) {
+            index.idOf(TestKeys.item(item));
+        }
+        var graph = new TestGraphs();
+        graph.pattern(b -> b.input(0, 7).input(1, 1).input(2, 1).output(1, 2)
+                .where(PatternLocation.EXTERNAL_CRAFT).source("template"));
+        graph.stock(0, 224000).stock(1, 1).stock(2, 32000);
+        var snap = graph.flush();
+        var plan = Planner.plan(snap, graph.stockSnapshot(), 1, Amount.of(32001), new Overlay(), Deadline.NONE);
+        var job = new Job(1, plan, snap, 0);
+        hub.restore(job, 0);
+        var tick = new ExecutionEnv(index, null, (amount, simulate) -> amount, null,
+                p -> List.of(site), List.of(), null, 0, 1_000_000_000L, null);
+        long sent = 0;
+        for (int i = 0; i < 32 && sent < 32000; i++) {
+            hub.hubTick(tick);
+            long total = site.taken.stream().mapToLong(Long::longValue).sum();
+            assertTrue(total > sent);
+            var produced = Amount.of(2 * (total - sent));
+            assertEquals(produced, hub.onInsert(1, produced, i));
+            sent = total;
+        }
+        assertEquals(32000, sent);
+        assertEquals(Amount.ZERO, job.inventory.get(0));
+        assertEquals(Amount.ZERO, job.inventory.get(2));
     }
 
     @Test

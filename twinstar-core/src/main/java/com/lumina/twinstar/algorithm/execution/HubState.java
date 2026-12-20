@@ -620,12 +620,13 @@ public final class HubState {
                         continue;   // already in a machine for this batch: the next runs need no copy
                     if (pat.where != PatternLocation.HUB_INTERNAL && pat.inputRole(s) == InputRoles.TOOL && envNow != null)
                         have = have.add(wornTotal(job, pat.inputItem(s), envNow));
-                    if (pat.where != PatternLocation.HUB_INTERNAL)
-                        lim = have.div(pat.inputAmount(s));   // sent along and expected back
-                    else if (have.compareTo(pat.inputAmount(s)) < 0)
+                    if (pat.where != PatternLocation.HUB_INTERNAL && !hasReusableInputs(pat)) {
+                        lim = have.div(pat.inputAmount(s));
+                    } else if (have.compareTo(pat.inputAmount(s)) < 0) {
                         return Amount.ZERO;
-                    else
+                    } else {
                         continue;
+                    }
                 }
             }
             max = max == null ? lim : max.min(lim);
@@ -987,7 +988,8 @@ public final class HubState {
         long sent = 0;
         // several runs in one push, where the place takes that: only for patterns that merely use up their inputs
         boolean batch = canBatch(pat);
-        FixedInputs fixed = batch ? fixedInputs(job, pat, env.index()) : null;
+        boolean reusable = !batch && hasReusableInputs(pat);
+        FixedInputs fixed = batch || reusable ? fixedInputs(job, pat, env.index()) : null;
         for (List<PatternSite> group : groups.highestFirst()) {
             List<PatternSite> open = new ArrayList<>(group);
             while (sent < want && !open.isEmpty()) {
@@ -1002,6 +1004,24 @@ public final class HubState {
                     long k = share + (i < extra ? 1 : 0);
                     if (k <= 0)
                         continue;
+                    if (reusable && fixed != null && k > 1) {
+                        var offer = prov.prepareReusable(details, k);
+                        if (offer != null && offer.runs() > 1 && offer.runs() <= k
+                                && fixed.reserve(job, pat, offer.runs())) {
+                            if (offer.submit().getAsBoolean()) {
+                                fixed.releaseCapacity(this, job, pat);
+                                windowOf(prov, t.pattern).lastSendNanos = env.nowNanos();
+                                expectOutputs(job, t, pat, offer.runs(), env.nowNanos(), 1);
+                                creditDispatched(job, pat, Amount.of(offer.runs()));
+                                sent += offer.runs();
+                                progress = true;
+                            } else {
+                                fixed.restore(job, pat, fixed.keys.length);
+                            }
+                            full.add(prov);
+                            continue;
+                        }
+                    }
                     // a place that takes many runs in one push costs the same call for 1 as for thousands: its whole share
                     // goes at once, no window to feel out how many pushes a tick it stands
                     long most = batch && k > 1 ? Math.max(1, prov.maxRuns(details, k)) : 1;
@@ -1083,6 +1103,23 @@ public final class HubState {
         return Amount.of(sent);
     }
 
+    private static boolean hasReusableInputs(Pattern pat) {
+        if (pat.where != PatternLocation.EXTERNAL_CRAFT && pat.where != PatternLocation.EXTERNAL_PROCESS) {
+            return false;
+        }
+        boolean reusable = false;
+        for (int s = 0; s < pat.inputCount(); s++) {
+            var kind = pat.inputKind(s);
+            if (pat.inputRole(s) != InputRoles.NORMAL || pat.inputGuiSlot(s) > 0 || pat.inputAmount(s).isBig()
+                    || (pat.allowSubst && pat.alternativeCount(s) > 0)
+                    || (kind != InputKind.CONSUME && kind != InputKind.CONTAINER)) {
+                return false;
+            }
+            reusable |= kind == InputKind.CONTAINER;
+        }
+        return reusable;
+    }
+
     /** Stable slot keys and a short undo log, local to this dispatch even if a provider re-enters. */
     private static @Nullable FixedInputs fixedInputs(Job job, Pattern pat, KeyIndex index) {
         Key[] keys = new Key[pat.inputCount()];
@@ -1103,11 +1140,12 @@ public final class HubState {
             for (int s = 0; s < keys.length; s++) {
                 long unit = pat.inputAmount(s).longValue();
                 int item = pat.inputItem(s);
-                if (runs > Long.MAX_VALUE / unit || !job.inventory.trySubtract(item, unit * runs)) {
+                long copies = pat.inputKind(s) == InputKind.CONTAINER ? 1 : runs;
+                if (copies > Long.MAX_VALUE / unit || !job.inventory.trySubtract(item, unit * copies)) {
                     restore(job, pat, s);
                     return false;
                 }
-                amounts[s] = unit * runs;
+                amounts[s] = unit * copies;
             }
             return true;
         }
@@ -1285,6 +1323,10 @@ public final class HubState {
      * Only the products the pattern states count as completion; containers sent along come back too.
      */
     private void expectOutputs(Job job, Task t, Pattern pat, long runs, long now) {
+        expectOutputs(job, t, pat, runs, now, runs);
+    }
+
+    private void expectOutputs(Job job, Task t, Pattern pat, long runs, long now, long containerCopies) {
         Amount r = Amount.of(runs);
         for (int o = 0; o < pat.outputCount(); o++)
             if (!pat.isDispatchDone(o))
@@ -1293,7 +1335,7 @@ public final class HubState {
             if ((pat.inputKind(s) == InputKind.CONTAINER || pat.inputKind(s) == InputKind.CATALYST)
                     // a tool goes back into the job by itself, a kept catalyst is expected once per batch (startRun)
                     && pat.inputRole(s) != InputRoles.TOOL && pat.inputRole(s) != InputRoles.CATALYST)
-                expect(job, pat.inputItem(s), pat.inputAmount(s).mul(r), now);
+                expect(job, pat.inputItem(s), pat.inputAmount(s).mul(Amount.of(containerCopies)), now);
         // a run whose products all count as made once it is fed has nothing coming back to show as in flight
         if (!pat.hasDispatchDone() || pat.hasWaitedOutput())
             t.inFlight = t.inFlight.add(r);

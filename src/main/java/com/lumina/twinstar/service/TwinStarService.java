@@ -522,8 +522,11 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         Set<IPatternDetails> seen = new HashSet<>();
         for (AEKey key : providers.getCraftableKeys()) {
             for (IPatternDetails details : providers.getCraftingFor(key)) {
-                if (!seen.add(details))
+                // Tianshu publishes planning macros alongside their executable members. Its port
+                // rejects direct pushes. Let the hub plan cycles from the real member recipes.
+                if (!seen.add(details) || com.lumina.twinstar.platform.Ae2Adapters.isPlanningMacro(details)) {
                     continue;
+                }
                 int priority = Integer.MIN_VALUE;
                 boolean internal = false;
                 for (ICraftingProvider medium : providers.getMediums(details)) {
