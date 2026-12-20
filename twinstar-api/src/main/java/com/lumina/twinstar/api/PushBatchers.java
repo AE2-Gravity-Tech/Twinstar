@@ -23,9 +23,13 @@ public final class PushBatchers {
 
     public static ReusableBatch prepareReusable(ICraftingProvider provider, IPatternDetails pattern, long wanted) {
         for (var batcher : BATCHERS) {
-            var offer = batcher.prepareReusable(provider, pattern, wanted);
-            if (offer != null && offer.runs() > 1 && offer.runs() <= wanted) {
-                return offer;
+            try {
+                var offer = batcher.prepareReusable(provider, pattern, wanted);
+                if (offer != null && offer.runs() > 1 && offer.runs() <= wanted) {
+                    return offer;
+                }
+            } catch (RuntimeException | LinkageError unavailable) {
+                // Probing transfers nothing, so another batcher can safely try.
             }
         }
         return null;

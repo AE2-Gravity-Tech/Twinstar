@@ -1005,22 +1005,18 @@ public final class HubState {
                     if (k <= 0)
                         continue;
                     if (reusable && fixed != null && k > 1) {
-                        var offer = prov.prepareReusable(details, k);
-                        if (offer != null && offer.runs() > 1 && offer.runs() <= k
-                                && fixed.reserve(job, pat, offer.runs())) {
-                            if (offer.submit().getAsBoolean()) {
-                                fixed.releaseCapacity(this, job, pat);
-                                windowOf(prov, t.pattern).lastSendNanos = env.nowNanos();
-                                expectOutputs(job, t, pat, offer.runs(), env.nowNanos(), 1);
-                                creditDispatched(job, pat, Amount.of(offer.runs()));
-                                sent += offer.runs();
-                                progress = true;
-                            } else {
-                                fixed.restore(job, pat, fixed.keys.length);
-                            }
+                        long accepted = fixed.pushReusable(job, pat, prov, details, k, deadline);
+                        if (accepted > 0) {
+                            fixed.releaseCapacity(this, job, pat);
+                            windowOf(prov, t.pattern).lastSendNanos = env.nowNanos();
+                            expectOutputs(job, t, pat, accepted, env.nowNanos(), 1);
+                            creditDispatched(job, pat, Amount.of(accepted));
+                            sent += accepted;
+                            progress = true;
                             full.add(prov);
                             continue;
                         }
+                        // No batch was accepted. The ordinary path below can still send one run.
                     }
                     // a place that takes many runs in one push costs the same call for 1 as for thousands: its whole share
                     // goes at once, no window to feel out how many pushes a tick it stands
@@ -1136,6 +1132,28 @@ public final class HubState {
     }
 
     private record FixedInputs(Key[] keys, long[] amounts) {
+        long pushReusable(Job job, Pattern pat, PatternSite site, Object details, long limit, long deadline) {
+            while (limit > 1) {
+                var offer = site.prepareReusable(details, limit);
+                if (offer == null || offer.runs() <= 1 || offer.runs() > limit) {
+                    break;
+                }
+                long runs = offer.runs();
+                if (reserve(job, pat, runs)) {
+                    if (offer.submit().getAsBoolean()) {
+                        return runs;
+                    }
+                    restore(job, pat, keys.length);
+                }
+                // Re-probe the smaller batch: the previous offer belongs to the original input totals.
+                limit = runs / 2;
+                if (System.nanoTime() >= deadline) {
+                    break;
+                }
+            }
+            return 0;
+        }
+
         boolean reserve(Job job, Pattern pat, long runs) {
             for (int s = 0; s < keys.length; s++) {
                 long unit = pat.inputAmount(s).longValue();

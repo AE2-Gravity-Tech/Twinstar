@@ -29,10 +29,15 @@ class HubStateTest {
 
     private static final class Site implements PatternSite {
         boolean accept;
+        long offerLimit = 3;
 
         @Override
         public ReusableBatch prepareReusable(Object pattern, long wanted) {
-            return new ReusableBatch(Math.min(3, wanted), () -> accept);
+            long runs = Math.min(offerLimit, wanted);
+            return new ReusableBatch(runs, () -> {
+                taken.add(runs);
+                return accept && (room < 0 || runs <= room);
+            });
         }
 
         int pushes;
@@ -63,6 +68,11 @@ class HubStateTest {
         public boolean pushFixed(Object pattern, Key[] keys, long[] amounts, long runs) {
             pushes++;
             assertEquals(TestKeys.item(0), keys[0]);
+            if ("reusable".equals(pattern)) {
+                assertEquals(1, runs);
+                assertArrayEquals(new long[]{2, 1}, amounts);
+                return accept;
+            }
             if ("template".equals(pattern)) {
                 assertArrayEquals(new long[]{7 * runs, runs, runs}, amounts);
                 taken.add(runs);
@@ -101,8 +111,7 @@ class HubStateTest {
                 env, Long.MAX_VALUE);
     }
 
-    @Test
-    void returnedInputIsReservedOnceAndReturnedOnceForTheAcceptedBatch() {
+    private Job reusableJob() {
         index.idOf(TestKeys.item(0));
         index.idOf(TestKeys.item(1));
         TestGraphs graph = new TestGraphs();
@@ -113,6 +122,41 @@ class HubStateTest {
         var plan = Planner.plan(snap, graph.stockSnapshot(), 2, Amount.of(16), new Overlay(), Deadline.NONE);
         Job job = new Job(1, plan, snap, 0);
         hub.restore(job, 0);
+        return job;
+    }
+
+    @Test
+    void refusedReusableBatchRetriesWithFewerRuns() {
+        var job = reusableJob();
+        site.accept = true;
+        site.offerLimit = 4;
+        site.room = 2;
+        assertEquals(Amount.of(2), send(job));
+        assertEquals(List.of(4L, 2L), site.taken);
+        assertEquals(0, site.pushes);
+        assertEquals(Amount.of(4), job.inventory.get(0));
+        assertEquals(Amount.ZERO, job.inventory.get(1));
+        assertEquals(Amount.ONE, hub.requestedAmount(1));
+        assertEquals(Amount.of(8), hub.requestedAmount(2));
+    }
+
+    @Test
+    void refusedReusableBatchFallsBackToOneRun() {
+        var job = reusableJob();
+        site.accept = true;
+        site.room = 1;
+        assertEquals(Amount.ONE, send(job));
+        assertEquals(List.of(3L), site.taken);
+        assertEquals(1, site.pushes);
+        assertEquals(Amount.of(6), job.inventory.get(0));
+        assertEquals(Amount.ZERO, job.inventory.get(1));
+        assertEquals(Amount.ONE, hub.requestedAmount(1));
+        assertEquals(Amount.of(4), hub.requestedAmount(2));
+    }
+
+    @Test
+    void returnedInputIsReservedOnceAndReturnedOnceForTheAcceptedBatch() {
+        var job = reusableJob();
         var before = job.occupancy;
         var tick = new ExecutionEnv(index, null, (amount, simulate) -> amount, null,
                 p -> List.of(site), List.of(), null, 0, 1_000_000_000L, null);
@@ -129,7 +173,7 @@ class HubStateTest {
         assertEquals(before.sub(Amount.of(10)), hub.used);
         assertEquals(Amount.ONE, hub.requestedAmount(1));
         assertEquals(Amount.of(12), hub.requestedAmount(2));
-        assertEquals(0, site.pushes);
+        assertEquals(1, site.pushes);
     }
 
     @Test
