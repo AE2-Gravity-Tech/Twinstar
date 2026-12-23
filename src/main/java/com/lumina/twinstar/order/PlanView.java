@@ -29,13 +29,21 @@ public record PlanView(AEKey target, String amount, int patterns, long planNanos
     /**
      * One item in the tree: how much of it the plan uses, and where that comes from (any of: crafted
      * in {@code runs} runs, taken from stock, an infinite source, missing). Empty text = none.
+     * {@code mined}: it has patterns, yet what is missing is the item itself (see {@link Missing#loop}).
      */
     public record Row(int depth, AEKey key, String amount, String runs, String stock, boolean infinite, String missing,
-                      boolean shared, @Nullable AEKey missingMachine) {
+                      boolean shared, @Nullable AEKey missingMachine, boolean mined) {
     }
 
-    /** {@code machine}: a machine with no interface on the grid ({@code key} is the machine, no amount). */
-    public record Missing(AEKey key, String amount, boolean machine) {
+    /**
+     * {@code machine}: a machine with no interface on the grid ({@code key} is the machine, no amount).
+     * {@code loop}: the item has patterns, but they only turn it round a loop (salt → chlorine → … → salt) that nothing
+     * outside feeds, so the engine takes it from stock like a raw material and reports its shortage as itself. The loop
+     * in order, starting at the item, is what the player has to break; empty otherwise.
+     */
+    public record Missing(AEKey key, String amount, boolean machine, List<AEKey> loop) {
+        /** members of a loop sent at most */
+        public static final int MAX_LOOP = 12;
     }
 
     public void write(FriendlyByteBuf buf) {
@@ -61,6 +69,7 @@ public record PlanView(AEKey target, String amount, int patterns, long planNanos
             buf.writeBoolean(r.missingMachine() != null);
             if (r.missingMachine() != null)
                 AEKey.writeKey(buf, r.missingMachine());
+            buf.writeBoolean(r.mined());
         }
         buf.writeBoolean(truncated);
         buf.writeVarInt(missing.size());
@@ -68,6 +77,9 @@ public record PlanView(AEKey target, String amount, int patterns, long planNanos
             AEKey.writeKey(buf, m.key());
             buf.writeUtf(m.amount());
             buf.writeBoolean(m.machine());
+            buf.writeVarInt(m.loop().size());
+            for (AEKey k : m.loop())
+                AEKey.writeKey(buf, k);
         }
         graph.write(buf);
         buf.writeLongArray(stages);
@@ -87,12 +99,21 @@ public record PlanView(AEKey target, String amount, int patterns, long planNanos
         List<Row> rows = new ArrayList<>(Math.min(n, PlanTree.MAX_ROWS));
         for (int i = 0; i < n; i++)
             rows.add(new Row(buf.readVarInt(), AEKey.readKey(buf), buf.readUtf(), buf.readUtf(), buf.readUtf(),
-                    buf.readBoolean(), buf.readUtf(), buf.readBoolean(), buf.readBoolean() ? AEKey.readKey(buf) : null));
+                    buf.readBoolean(), buf.readUtf(), buf.readBoolean(), buf.readBoolean() ? AEKey.readKey(buf) : null,
+                    buf.readBoolean()));
         boolean truncated = buf.readBoolean();
         int m = buf.readVarInt();
         List<Missing> missing = new ArrayList<>(Math.min(m, PlanTree.MAX_ROWS));
-        for (int i = 0; i < m; i++)
-            missing.add(new Missing(AEKey.readKey(buf), buf.readUtf(), buf.readBoolean()));
+        for (int i = 0; i < m; i++) {
+            AEKey key = AEKey.readKey(buf);
+            String lacking = buf.readUtf();
+            boolean machine = buf.readBoolean();
+            int l = Math.min(buf.readVarInt(), Missing.MAX_LOOP);
+            List<AEKey> loop = new ArrayList<>(l);
+            for (int j = 0; j < l; j++)
+                loop.add(AEKey.readKey(buf));
+            missing.add(new Missing(key, lacking, machine, loop));
+        }
         return new PlanView(target, amount, patterns, nanos, usage, free, parallel, complete, fits, rows, truncated, missing,
                 PlanGraph.read(buf), buf.readLongArray());
     }

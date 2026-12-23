@@ -157,6 +157,11 @@ public final class Ae2Adapters {
 
         @Override
         public boolean pushFixed(Object pattern, Key[] keys, long[] amounts, long runs) {
+            return pushFixedRuns(pattern, keys, amounts, runs) == runs;
+        }
+
+        @Override
+        public long pushFixedRuns(Object pattern, Key[] keys, long[] amounts, long runs) {
             long before = meter == null ? 0 : Alloc.threadBytes();
             ProviderInputs buffer = borrow(pattern, runs, keys.length);
             if (buffer != null) {
@@ -165,8 +170,10 @@ public final class Ae2Adapters {
                     for (int i = 0; i < keys.length; i++)
                         buffer.set(i, ae(keys[i]), amounts[i]);
                     boolean taken = sendBorrowed(pattern, buffer, before, runs);
+                    if (!taken)
+                        keepLeft(pattern, keys, amounts, buffer.counters(), runs);
                     completed = true;
-                    return taken;
+                    return taken ? runs : 0;
                 } finally {
                     buffer.end(completed);
                 }
@@ -177,7 +184,10 @@ public final class Ae2Adapters {
                 counters[i].add(ae(keys[i]), amounts[i]);
             }
             long ready = meter == null ? 0 : Alloc.threadBytes();
-            boolean taken = com.lumina.twinstar.api.PushBatchers.push(provider, (IPatternDetails) pattern, counters, runs);
+            long took = com.lumina.twinstar.api.PushBatchers.pushRuns(provider, (IPatternDetails) pattern, counters, runs);
+            if (took <= 0)
+                keepLeft(pattern, keys, amounts, counters, runs);
+            boolean taken = took > 0;
             if (meter != null)
                 meter.providerPush(provider.getClass(), ready - before, Alloc.since(ready), taken, runs, false);
             if (taken && !(provider instanceof appeng.helpers.patternprovider.PatternProviderLogic)) {
@@ -186,7 +196,29 @@ public final class Ae2Adapters {
                     com.lumina.twinstar.usage.TransferSites.sentFrom(place, null, ae(keys[i]), amounts[i],
                             com.lumina.twinstar.monitor.Transfers.PROVIDER);
             }
-            return taken;
+            return took;
+        }
+
+        /**
+         * A machine may take materials out of the counters and still refuse the run. AE2's own CPUs then put back what is left in
+         * them, no more; giving back the whole run would make those materials twice. A batch is its batcher's business.
+         */
+        private void keepLeft(Object pattern, Key[] keys, long[] amounts, KeyCounter[] counters, long runs) {
+            if (runs != 1)
+                return;
+            for (int i = 0; i < keys.length; i++) {
+                long left = PushFit.left(provider, (IPatternDetails) pattern, counters[i], ae(keys[i]), amounts[i]);
+                amounts[i] = left;
+            }
+        }
+
+        private void keepLeft(Object pattern, List<Map<Key, Long>> inputs, KeyCounter[] counters, long runs) {
+            if (runs != 1)
+                return;
+            for (int i = 0; i < counters.length; i++)
+                if (inputs.get(i) != null)
+                    for (Map.Entry<Key, Long> e : inputs.get(i).entrySet())
+                        e.setValue(PushFit.left(provider, (IPatternDetails) pattern, counters[i], ae(e.getKey()), e.getValue()));
         }
 
         private static boolean singleKeys(List<Map<Key, Long>> inputs) {
@@ -201,6 +233,11 @@ public final class Ae2Adapters {
         }
 
         public boolean push(Object pattern, List<Map<Key, Long>> inputs, long runs) {
+            return pushRuns(pattern, inputs, runs) == runs;
+        }
+
+        @Override
+        public long pushRuns(Object pattern, List<Map<Key, Long>> inputs, long runs) {
             long before = meter == null ? 0 : Alloc.threadBytes();
             // Single substitutes can change between pushes. Mixed and virtual slots keep
             // the original representation, including the distinction between null and empty.
@@ -214,8 +251,10 @@ public final class Ae2Adapters {
                             buffer.set(i, ae(entry.getKey()), entry.getValue());
                         }
                         boolean taken = sendBorrowed(pattern, buffer, before, runs);
+                        if (!taken)
+                            keepLeft(pattern, inputs, buffer.counters(), runs);
                         completed = true;
-                        return taken;
+                        return taken ? runs : 0;
                     } finally {
                         buffer.end(completed);
                     }
@@ -232,11 +271,14 @@ public final class Ae2Adapters {
                 counters[i] = counter;
             }
             long ready = meter == null ? 0 : Alloc.threadBytes();
-            boolean taken = com.lumina.twinstar.api.PushBatchers.push(provider, (IPatternDetails) pattern, counters, runs);
+            long took = com.lumina.twinstar.api.PushBatchers.pushRuns(provider, (IPatternDetails) pattern, counters, runs);
+            if (took <= 0)
+                keepLeft(pattern, inputs, counters, runs);
+            boolean taken = took > 0;
             if (meter != null)
                 meter.providerPush(provider.getClass(), ready - before, Alloc.since(ready), taken, runs, false);
             sent(inputs, taken);
-            return taken;
+            return took;
         }
     }
 

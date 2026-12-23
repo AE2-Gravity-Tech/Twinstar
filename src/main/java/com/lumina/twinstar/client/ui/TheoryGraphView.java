@@ -215,7 +215,7 @@ public class TheoryGraphView extends GraphView {
             root[start] = true;
         } else if (filter == LOOPS) {
             for (int i = 0; i < n; i++)
-                root[i] = map.items().get(i).loop() >= 0;
+                root[i] = map.items().get(i).loop() >= 0 || map.items().get(i).is(TheoryMap.MINED);
         } else {
             boolean[] consumed = new boolean[n];
             for (TheoryMap.Pattern p : map.patterns())
@@ -547,8 +547,10 @@ public class TheoryGraphView extends GraphView {
             lines.add(Component.translatable("gui.twinstar.theory.cost", logText(it.logCost())).withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(DIM)));
         if (it.is(TheoryMap.RAW))
             lines.add(Component.translatable("gui.twinstar.theory.raw").withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(FROM_STOCK)));
-        if (it.is(TheoryMap.MINED))
+        if (it.is(TheoryMap.MINED)) {
             lines.add(Component.translatable("gui.twinstar.theory.mined").withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(FROM_STOCK)));
+            lines.add(Component.translatable("gui.twinstar.theory.in_source_loop").withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(LOOP_COLOR)));
+        }
         if (it.is(TheoryMap.INFINITE))
             lines.add(Component.translatable("gui.twinstar.plan.infinite").withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(FROM_STOCK)));
         if (producers[itemOf[item]].length > 0)
@@ -914,6 +916,20 @@ public class TheoryGraphView extends GraphView {
                 }
             }
         }
+        if (!info.sourceLoop().isEmpty()) {
+            y += 5;
+            y = wrapped(g, Component.translatable("gui.twinstar.theory.source_loop"), x, y, w, LOOP_COLOR);
+            // in recipe order, back to where it started: the last step is the pattern that closes the loop
+            List<AEKey> steps = new ArrayList<>(info.sourceLoop());
+            steps.add(info.sourceLoop().get(0));
+            for (int i = 0; i < steps.size(); i++) {
+                int top0 = y;
+                y = wrapped(g, Component.literal(i == 0 ? "  " : "→ ").append(AEKeyRendering.getDisplayName(steps.get(i))),
+                        x, y, w, TEXT);
+                overlayHits.add(steps.get(i), x, top0, w, y - top0);
+            }
+            y = wrapped(g, Component.translatable("gui.twinstar.plan.mined.hint"), x, y, w, DIM);
+        }
         panelHeight = y + panelScroll - top;
         g.disableScissor();
     }
@@ -940,6 +956,8 @@ public class TheoryGraphView extends GraphView {
             lines.add(Component.translatable("gui.twinstar.theory.routes", info.routes().size() + info.moreRoutes()).withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(CRAFT)));
         if (info.loop() != null)
             lines.add(Component.translatable("gui.twinstar.theory.in_loop", info.loop().members().size()).withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(LOOP_COLOR)));
+        if (!info.sourceLoop().isEmpty())
+            lines.add(Component.translatable("gui.twinstar.theory.in_source_loop").withStyle(com.lumina.twinstar.client.ui.PlanUI.colorStyle(LOOP_COLOR)));
     }
 
     /** Text wrapped to the width; returns the y below it. */

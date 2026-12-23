@@ -51,12 +51,12 @@ public final class PlanTree {
         new LinkedHashSet<>(plan.missingMachines.values()).forEach(m -> {
             AEKey key = index.keyOf(m);
             if (key != null && missing.size() < MAX_ROWS)
-                missing.add(new PlanView.Missing(key, "", true));
+                missing.add(new PlanView.Missing(key, "", true, List.of()));
         });
         plan.missing.forEach((id, a) -> {
             AEKey key = index.keyOf(id);
             if (key != null && missing.size() < MAX_ROWS)
-                missing.add(new PlanView.Missing(key, text(a.bigValue()), false));
+                missing.add(new PlanView.Missing(key, text(a.bigValue()), false, loop(snap, index, id)));
         });
 
         AEKey target = index.keyOf(plan.target);
@@ -100,7 +100,8 @@ public final class PlanTree {
             if (machine == null && plan.missingMachines.containsKey(p))
                 machine = index.keyOf(plan.missingMachines.get(p));
         rows.add(new PlanView.Row(depth, key, text(used), shared ? "" : text(runs),
-                text(pulled.subtract(later)), later.signum() > 0, text(missing), shared, machine));
+                text(pulled.subtract(later)), later.signum() > 0, text(missing), shared, machine,
+                missing.signum() > 0 && snap.minedLoop(x).length > 0));
         if (shared)
             return;     // its inputs are listed under its first appearance
         LinkedHashSet<Integer> inputs = new LinkedHashSet<>();
@@ -112,6 +113,18 @@ public final class PlanTree {
         }
         for (int y : inputs)
             node(plan, snap, index, producedBy, y, depth + 1, listed, rows, truncated);
+    }
+
+    /** The loop that makes {@code x} mined, in recipe order from {@code x}; empty when it is not mined. */
+    private static List<AEKey> loop(Snapshot snap, ItemIndex index, int x) {
+        int[] cycle = snap.minedCycle(x);
+        List<AEKey> keys = new ArrayList<>();
+        for (int m : cycle) {
+            AEKey key = index.keyOf(m);
+            if (key != null && keys.size() < PlanView.Missing.MAX_LOOP)
+                keys.add(key);
+        }
+        return keys;
     }
 
     /** Display text: plain digits up to a long (the client groups them), unit form beyond, "" for zero. */
