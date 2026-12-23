@@ -17,6 +17,14 @@ public interface PatternSite {
     /** The hub's own, not a machine on the network. */
     boolean isHub();
 
+    /** One synchronous offer. Consumables scale with runs, unchanged containers leave and return once. */
+    record ReusableBatch(long runs, java.util.function.BooleanSupplier submit) {}
+
+    /** No transfer until submit. Null keeps ordinary single-run dispatch. */
+    default ReusableBatch prepareReusable(Object pattern, long wanted) {
+        return null;
+    }
+
     /** How many runs of {@code pattern} one push here may carry, of {@code wanted}. */
     default long maxRuns(Object pattern, long wanted) {
         return 1;

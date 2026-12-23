@@ -3,6 +3,7 @@ package com.lumina.twinstar.api;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.stacks.KeyCounter;
+import com.lumina.twinstar.port.PatternSite.ReusableBatch;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -18,6 +19,20 @@ public final class PushBatchers {
     public static void register(PushBatcher batcher) {
         if (!BATCHERS.contains(batcher))
             BATCHERS.add(batcher);
+    }
+
+    public static ReusableBatch prepareReusable(ICraftingProvider provider, IPatternDetails pattern, long wanted) {
+        for (var batcher : BATCHERS) {
+            try {
+                var offer = batcher.prepareReusable(provider, pattern, wanted);
+                if (offer != null && offer.runs() > 1 && offer.runs() <= wanted) {
+                    return offer;
+                }
+            } catch (RuntimeException | LinkageError unavailable) {
+                // Probing transfers nothing, so another batcher can safely try.
+            }
+        }
+        return null;
     }
 
     /** The runs one push may carry: the most any batcher allows, at least 1 and at most {@code wanted}. */

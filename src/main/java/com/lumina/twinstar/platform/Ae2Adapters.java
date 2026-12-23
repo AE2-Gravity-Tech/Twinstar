@@ -76,10 +76,113 @@ public final class Ae2Adapters {
             if (!(pattern instanceof IPatternDetails details))
                 return List.of();
             List<PatternSite> out = new java.util.ArrayList<>();
-            for (ICraftingProvider p : providers.apply(details))
+            if (isPlanningMacro(details)) {
+                var member = savedMember(details);
+                if (member != null) {
+                    for (var provider : providers.apply(member)) {
+                        out.add(new SavedLoopSite(provider, member));
+                    }
+                }
+                return out;
+            }
+            for (ICraftingProvider p : providers.apply(details)) {
                 out.add(new Site(p, meter));
+            }
             return out;
         };
+    }
+
+    public static boolean isPlanningMacro(IPatternDetails pattern) {
+        return pattern.getClass().getName().equals(
+                "com.moakiee.ae2lt.logic.tianshu.loop.Ae2ClosedLoopPatternDetails"
+        );
+    }
+
+    // Jobs saved before macros were excluded still expect net output plus one returned seed.
+    // Only a single real recipe with exactly that physical result can satisfy the saved task.
+    private static @Nullable IPatternDetails savedMember(IPatternDetails macro) {
+        try {
+            var members = (List<?>) macro.getClass().getMethod("memberPatterns").invoke(macro);
+            if (members.size() != 1 || !(members.getFirst() instanceof IPatternDetails member)
+                    || isPlanningMacro(member)) {
+                return null;
+            }
+            var expected = new HashMap<AEKey, Long>();
+            for (var product : macro.getOutputs()) {
+                expected.merge(product.what(), product.amount(), Math::addExact);
+            }
+            for (var slot : macro.getInputs()) {
+                var options = slot.getPossibleInputs();
+                if (options.length != 1) {
+                    return null;
+                }
+                var key = options[0].what();
+                var rest = slot.getRemainingKey(key);
+                if (rest != null) {
+                    if (!rest.equals(key) || options[0].amount() != 1) {
+                        return null;
+                    }
+                    expected.merge(key, slot.getMultiplier(), Math::addExact);
+                }
+            }
+            var actual = new HashMap<AEKey, Long>();
+            for (var product : member.getOutputs()) {
+                actual.merge(product.what(), product.amount(), Math::addExact);
+            }
+            return actual.equals(expected) ? member : null;
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private record SavedLoopSite(ICraftingProvider provider, IPatternDetails member) implements PatternSite {
+        @Override
+        public int priority() {
+            return provider.getPatternPriority();
+        }
+
+        @Override
+        public boolean isBusy() {
+            return provider.isBusy();
+        }
+
+        @Override
+        public boolean isHub() {
+            return provider instanceof com.lumina.twinstar.host.ITwinStarHost;
+        }
+
+        @Override
+        public boolean push(Object pattern, List<Map<Key, Long>> inputs) {
+            // The macro puts seeds first. Reorder by key into the member's actual slot order.
+            var available = new HashMap<AEKey, Long>();
+            var slots = member.getInputs();
+            var counters = new KeyCounter[slots.length];
+            try {
+                for (var input : inputs) {
+                    if (input == null || input.size() != 1) {
+                        return false;
+                    }
+                    input.forEach((key, amount) -> available.merge(ae(key), amount, Math::addExact));
+                }
+                for (int i = 0; i < slots.length; i++) {
+                    var options = slots[i].getPossibleInputs();
+                    if (options.length != 1 || slots[i].getRemainingKey(options[0].what()) != null) {
+                        return false;
+                    }
+                    var key = options[0].what();
+                    long amount = Math.multiplyExact(options[0].amount(), slots[i].getMultiplier());
+                    if (amount <= 0 || available.getOrDefault(key, 0L) < amount) {
+                        return false;
+                    }
+                    available.put(key, available.get(key) - amount);
+                    counters[i] = new KeyCounter();
+                    counters[i].add(key, amount);
+                }
+            } catch (ArithmeticException overflow) {
+                return false;
+            }
+            return available.values().stream().allMatch(n -> n == 0) && provider.pushPattern(member, counters);
+        }
     }
 
     public static Power power(IEnergySource source) {
@@ -99,6 +202,11 @@ public final class Ae2Adapters {
 
         public boolean isHub() {
             return provider instanceof com.lumina.twinstar.host.ITwinStarHost;
+        }
+
+        @Override
+        public ReusableBatch prepareReusable(Object pattern, long wanted) {
+            return com.lumina.twinstar.api.PushBatchers.prepareReusable(provider, (IPatternDetails) pattern, wanted);
         }
 
         public long maxRuns(Object pattern, long wanted) {
