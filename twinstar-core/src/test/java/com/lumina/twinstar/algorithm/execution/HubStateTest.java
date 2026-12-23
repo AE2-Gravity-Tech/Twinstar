@@ -29,6 +29,8 @@ class HubStateTest {
 
     private static final class Site implements PatternSite {
         boolean accept;
+        /** of the first material, what the machine keeps though it refuses */
+        long keeps;
         long offerLimit = 3;
 
         @Override
@@ -85,6 +87,7 @@ class HubStateTest {
             }
             assertEquals(TestKeys.item(1), keys[1]);
             assertArrayEquals(new long[]{2 * runs, 3 * runs}, amounts);
+            amounts[0] -= keeps;
             if (room >= 0) {
                 if (runs > room)
                     return false;
@@ -225,6 +228,17 @@ class HubStateTest {
         assertEquals(Amount.of(1), hub.onInsert(2, Amount.ONE, 1));
         assertEquals(Amount.of(3), hub.requestedAmount(2));
         hub.cancel(job, env);
+        assertFalse(hub.isRequestingAny());
+    }
+
+    @Test
+    void refusedRunGivesBackOnlyWhatTheMachineLeft() {
+        Job job = job();
+        hub.restore(job, 0);
+        site.keeps = 1;
+        assertEquals(Amount.ZERO, send(job));
+        assertEquals(Amount.of(7), job.inventory.get(0));
+        assertEquals(Amount.of(12), job.inventory.get(1));
         assertFalse(hub.isRequestingAny());
     }
 

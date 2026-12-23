@@ -27,4 +27,13 @@ public interface PushBatcher {
     default boolean push(ICraftingProvider provider, IPatternDetails pattern, KeyCounter[] inputs, long runs) {
         return provider.pushPattern(pattern, inputs);
     }
+
+    /**
+     * Like {@link #push} for a provider that may take only some of the runs (a machine that is full part-way): how many
+     * it took, 0 to {@code runs}. The materials of the runs it did not take go back to the job, so none may be kept for them.
+     * The default is all or none.
+     */
+    default long pushRuns(ICraftingProvider provider, IPatternDetails pattern, KeyCounter[] inputs, long runs) {
+        return push(provider, pattern, inputs, runs) ? runs : 0;
+    }
 }

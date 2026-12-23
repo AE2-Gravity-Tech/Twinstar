@@ -104,6 +104,11 @@ public final class DemandPass {
     final AmountMap recycleReused = new AmountMap();
     final Map<Integer, Set<Integer>> recycleFrom = new HashMap<>();
     /**
+     * Demand for x storage covered before any loop gave it back: up front like a seed, so one mold in storage carries
+     * fifty casts that each give it back. Joins {@link #recycleSeed} once a loop does serve x.
+     */
+    private final AmountMap storageServed = new AmountMap();
+    /**
      * (item, pattern) → is the item upstream of the pattern (can any recipe turn it into one of its
      * inputs)? Depends on the snapshot only, so C1's trial passes share the order's map.
      */
@@ -343,14 +348,19 @@ public final class DemandPass {
             done.set(x, need.get(x));
 
             Amount fromStorage = d.sub(mustMake(x, d));
-            // what a later pattern gives back serves all but one round: only the seed is still to find
+            // storage first: what a later pattern gives back only comes after that pattern has run, so counting on it
+            // makes the job go round the loop a seed at a time (liquid helium waiting for the helium its own cooling
+            // gives back); what comes back then goes to storage
+            Amount took = takeStock(x, fromStorage);
+            d = d.sub(took);
+            fromStorage = fromStorage.sub(took);
+            storageServed.add(x, took);
+            // what storage cannot cover: a later pattern's returns serve all but one round, only the seed is to find
             Amount reused = recycle(x, fromStorage);
             fromStorage = fromStorage.sub(reused);
             d = d.sub(reused);
-            Amount took = takeStock(x, fromStorage);
-            if (took.compareTo(fromStorage) < 0)
-                took = took.add(takeSubstitutes(x, fromStorage.sub(took)));
-            d = d.sub(took);
+            if (fromStorage.signum() > 0)
+                d = d.sub(takeSubstitutes(x, fromStorage));
             if (d.signum() > 0)
                 d = d.sub(takeLedger(x, d));
             if (d.signum() <= 0)
@@ -513,12 +523,13 @@ public final class DemandPass {
             }
         if (back.isEmpty() || given.signum() <= 0 || runs.signum() <= 0)
             return Amount.ZERO;
-        Amount demand = recycleDemand.get(x).add(d);
+        Amount served = storageServed.get(x);
+        Amount demand = recycleDemand.get(x).add(served).add(d);
         Amount givenTotal = given.add(recycleReused.get(x));     // given back over the whole order
         Amount c = demand.min(givenTotal).ceilDiv(runs);
         Amount b = givenTotal.ceilDiv(runs);
         Amount seedTotal = c.max(demand.sub(givenTotal).add(b)).min(demand);
-        Amount seed = seedTotal.sub(recycleSeed.get(x)).clampNonNegative().min(d);
+        Amount seed = seedTotal.sub(recycleSeed.get(x)).sub(served).clampNonNegative().min(d);
         Amount reused = d.sub(seed).min(given);
         seed = d.sub(reused);
         recycleDemand.add(x, d);
@@ -532,7 +543,9 @@ public final class DemandPass {
         }
         ledger.sub(x, reused);
         recycleReused.add(x, reused);
-        recycleSeed.add(x, seed);
+        recycleSeed.add(x, seed.add(served));
+        recycleDemand.add(x, served);
+        storageServed.sub(x, served);
         recycleFrom.computeIfAbsent(x, k -> new HashSet<>()).addAll(back);
         return reused;
     }

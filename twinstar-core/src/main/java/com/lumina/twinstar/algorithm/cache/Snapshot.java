@@ -7,6 +7,14 @@ import com.lumina.twinstar.algorithm.model.Mem;
 import com.lumina.twinstar.algorithm.model.Pattern;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 /**
  * One immutable version of the crafting graph and its theory values. Published by
  * {@link TheoryLayer}; a background planning run keeps reading the version it started with.
@@ -86,6 +94,10 @@ public final class Snapshot {
 
     /** Extra bytes of the layer that published this version (its working arrays); set once at publish. */
     volatile long workingBytes;
+    /** see {@link #minedLoop}; set once at publish */
+    volatile Map<Integer, int[]> minedLoops = Map.of();
+    /** see {@link #minedLoopCount()}; set once at publish */
+    volatile int minedLoopCount;
     private volatile Memory memory;
 
     /** {@link #memory()} when it was computed already, else null (never computes). */
@@ -194,6 +206,57 @@ public final class Snapshot {
      */
     public boolean isMined(int x) {
         return x < items && producers[x].length > 0 && best[x] < 0 && logCost[x] != LogMath.INF;
+    }
+
+    /**
+     * The members of the loop that made {@code x} mined (salt → chlorine → … → salt, with no recipe that gets more
+     * out than goes in), in no particular order; empty when it is not mined. Read-only.
+     */
+    public int[] minedLoop(int x) {
+        return minedLoops.getOrDefault(x, EMPTY);
+    }
+
+    /** How many loops make items mined (each counted once, however many of its members are mined). */
+    public int minedLoopCount() {
+        return minedLoopCount;
+    }
+
+    /**
+     * The shortest way round {@link #minedLoop} from {@code x} back to it, in recipe order (salt, chlorine,
+     * hydrochloric acid, boric acid, fluoroboric acid: the salt recipe closes it). A player reads this to see which
+     * pattern turns the item round; empty when it is not mined.
+     */
+    public int[] minedCycle(int x) {
+        int[] loop = minedLoop(x);
+        if (loop.length == 0)
+            return EMPTY;
+        Set<Integer> members = new HashSet<>();
+        for (int m : loop)
+            members.add(m);
+        Map<Integer, Integer> from = new HashMap<>();
+        ArrayDeque<Integer> queue = new ArrayDeque<>(List.of(x));
+        while (!queue.isEmpty()) {
+            int u = queue.poll();
+            for (int q : consumers(u)) {
+                Pattern p = pattern(q);
+                if (p == null)
+                    continue;
+                for (int o = 0; o < p.outputCount(); o++) {
+                    int v = p.outputItem(o);
+                    if (v == x) {
+                        ArrayList<Integer> path = new ArrayList<>();
+                        for (Integer w = u; w != null; w = from.get(w))
+                            path.add(0, w);
+                        return path.stream().mapToInt(Integer::intValue).toArray();
+                    }
+                    if (members.contains(v) && v != x && !from.containsKey(v)) {
+                        from.put(v, u);
+                        queue.add(v);
+                    }
+                }
+            }
+        }
+        return loop;    // members always reach each other; kept for safety
     }
 
     /** Patterns that make {@code x}, best route first. Read-only. */

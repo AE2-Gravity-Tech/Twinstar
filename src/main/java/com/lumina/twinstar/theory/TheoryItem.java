@@ -17,9 +17,13 @@ import java.util.List;
  * @param logCost log10 of the cost of one, in raw-material units; +∞ = cannot be made
  * @param mined   only made by loops without an outside input (raw iron ⇄ raw iron block): priced by stock
  * @param loop    its policy loop, null when it is in none
+ * @param sourceLoop for a mined item, the loop that makes it mined in recipe order from the item (salt → chlorine →
+ *                   hydrochloric acid → salt): no policy loop, as it has no best route, so this is the only way a
+ *                   player sees why it is taken from stock; empty otherwise
  */
 public record TheoryItem(AEKey key, boolean known, int level, double logCost, boolean raw, boolean mined,
-                         boolean infinite, List<Route> routes, int moreRoutes, List<Raw> bom, @Nullable Loop loop) {
+                         boolean infinite, List<Route> routes, int moreRoutes, List<Raw> bom, @Nullable Loop loop,
+                         List<AEKey> sourceLoop) {
 
     /** Routes sent at most; raw materials listed at most. */
     public static final int MAX_ROUTES = 24, MAX_BOM = 16, MAX_LIST = 64;
@@ -48,7 +52,7 @@ public record TheoryItem(AEKey key, boolean known, int level, double logCost, bo
     }
 
     public static TheoryItem unknown(AEKey key) {
-        return new TheoryItem(key, false, 0, Double.POSITIVE_INFINITY, true, false, false, List.of(), 0, List.of(), null);
+        return new TheoryItem(key, false, 0, Double.POSITIVE_INFINITY, true, false, false, List.of(), 0, List.of(), null, List.of());
     }
 
     public void write(RegistryFriendlyByteBuf buf) {
@@ -82,6 +86,9 @@ public record TheoryItem(AEKey key, boolean known, int level, double logCost, bo
                 AEKey.writeKey(buf, k);
             writeStacks(buf, loop.seeds());
         }
+        buf.writeVarInt(sourceLoop.size());
+        for (AEKey k : sourceLoop)
+            AEKey.writeKey(buf, k);
     }
 
     public static TheoryItem read(RegistryFriendlyByteBuf buf) {
@@ -109,7 +116,11 @@ public record TheoryItem(AEKey key, boolean known, int level, double logCost, bo
                 members.add(AEKey.readKey(buf));
             loop = new Loop(index, members, readStacks(buf));
         }
-        return new TheoryItem(key, known, level, logCost, raw, mined, infinite, routes, more, bom, loop);
+        int s = Math.min(buf.readVarInt(), MAX_LIST);
+        List<AEKey> sourceLoop = new ArrayList<>(s);
+        for (int i = 0; i < s; i++)
+            sourceLoop.add(AEKey.readKey(buf));
+        return new TheoryItem(key, known, level, logCost, raw, mined, infinite, routes, more, bom, loop, sourceLoop);
     }
 
     private static void writeNullableKey(RegistryFriendlyByteBuf buf, @Nullable AEKey key) {
