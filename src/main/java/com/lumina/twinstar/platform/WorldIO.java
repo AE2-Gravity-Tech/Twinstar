@@ -338,30 +338,25 @@ final class WorldIO {
 
     /**
      * Drops {@code amount} of {@code key} at {@code cell}, lying still and never despawning; returns it
-     * all. What lies there already of it is topped up first: items that never despawn do not merge by
-     * themselves, and a reconstructor converts one lying stack per shot.
+     * all. It is one entity however many ({@link BulkDrop}): what lies there already of it is topped up
+     * first, as items that never despawn do not merge by themselves and a reconstructor converts one
+     * lying stack per shot.
      */
     static long drop(ServerLevel level, BlockPos cell, AEItemKey key, long amount) {
         long left = amount;
-        int max = Math.max(1, key.getMaxStackSize());
         for (ItemEntity e : level.getEntitiesOfClass(ItemEntity.class, new AABB(cell))) {
             if (left <= 0)
                 break;
             ItemStack s = e.getItem();
-            if (!e.isAlive() || s.isEmpty() || !key.matches(s) || s.getCount() >= max)
+            if (!e.isAlive() || s.isEmpty() || !key.matches(s) || s.getCount() >= BulkDrop.MOST)
                 continue;
-            int n = (int) Math.min(max - s.getCount(), left);
+            int n = (int) Math.min(BulkDrop.MOST - s.getCount(), left);
             e.setItem(s.copyWithCount(s.getCount() + n));
-            left -= n;
-        }
-        while (left > 0) {
-            int n = (int) Math.min(max, left);
-            ItemEntity e = new ItemEntity(level, cell.getX() + 0.5, cell.getY() + 0.05, cell.getZ() + 0.5, key.toStack(n), 0, 0, 0);
+            // it may be one a player threw there, which would despawn with all of them
             e.setUnlimitedLifetime();
-            e.setPickUpDelay(40);
-            level.addFreshEntity(e);
             left -= n;
         }
+        BulkDrop.spawn(level, cell.getX() + 0.5, cell.getY() + 0.05, cell.getZ() + 0.5, key.toStack(1), left, 0);
         return amount;
     }
 

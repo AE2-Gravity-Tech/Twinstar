@@ -158,7 +158,17 @@ public final class TheoryQueries {
 
         return new TheoryItem(key, true, snap.level(x), snap.logCost(x), snap.isRaw(x), snap.isMined(x),
                 service.isInfinite(key), routes, Math.max(0, producers.length - routes.size()), bom,
-                loop(snap, index, x));
+                loop(snap, index, x), sourceLoop(snap, index, x));
+    }
+
+    private static List<AEKey> sourceLoop(Snapshot snap, ItemIndex index, int x) {
+        List<AEKey> keys = new ArrayList<>();
+        for (int m : snap.minedCycle(x)) {
+            AEKey k = index.keyOf(m);
+            if (k != null && keys.size() < TheoryItem.MAX_LIST)
+                keys.add(k);
+        }
+        return keys;
     }
 
     private static TheoryItem.@Nullable Loop loop(Snapshot snap, ItemIndex index, int x) {

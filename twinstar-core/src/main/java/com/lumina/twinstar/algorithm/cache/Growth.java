@@ -25,9 +25,19 @@ final class Growth {
     }
 
     static boolean grows(int members, List<Column> recipes, long deadline) {
+        return grown(members, recipes, deadline) != null;
+    }
+
+    /**
+     * The members the first growing mix found is up in, or null when the loop does not grow. A loop of hundreds of
+     * members can hold a small part that grows beside a part that only uses itself up (coolant: 500 liquid helium in,
+     * 250 helium back): only what the growth itself yields is made by the loop. Never empty: when the gain is spread too
+     * thin to tell, the member up the most.
+     */
+    static boolean[] grown(int members, List<Column> recipes, long deadline) {
         int n = recipes.size();
         if (n == 0)
-            return false;
+            return null;
         int rows = members + 1;                 // one per member, and the one that bounds the mix
         int width = n + rows;                   // recipes, then one slack per row
         double[][] t = new double[rows][width];
@@ -54,6 +64,9 @@ final class Growth {
         }
         double total = 0;
         int[] used = new int[width];
+        int[] basis = new int[rows];
+        for (int i = 0; i < rows; i++)
+            basis[i] = n + i;
         for (int pivot = 0; pivot < 20 * width && (pivot % 64 != 0 || System.nanoTime() < deadline); pivot++) {
             int in = -1;
             double best = GAIN;
@@ -63,7 +76,7 @@ final class Growth {
                     in = j;
                 }
             if (in < 0)
-                return false;
+                return null;
             int out = -1;
             double ratio = Double.POSITIVE_INFINITY;
             for (int i = 0; i < rows; i++) {
@@ -77,7 +90,7 @@ final class Growth {
                 }
             }
             if (out < 0)
-                return true;            // the sum rises without end
+                return all(members);    // the sum rises without end: cannot tell which part, so the whole loop
             double a = t[out][in];
             double[] row = t[out];
             int count = 0;
@@ -99,14 +112,48 @@ final class Growth {
                 }
                 limit[i] = Math.max(0, limit[i] - f * limit[out]);
             }
+            basis[out] = in;
             double f = gain[in];
             total += f * limit[out];
             if (total > GAIN)
-                return true;
+                return up(members, recipes, basis, limit, n);
             for (int c = 0; c < count; c++)
                 gain[used[c]] -= f * row[used[c]];
             gain[in] = 0;
         }
-        return false;
+        return null;
+    }
+
+    /** What the mix of the basis adds to each member, in the units the columns were scaled to. */
+    private static boolean[] up(int members, List<Column> recipes, int[] basis, double[] limit, int n) {
+        double[] net = new double[members];
+        for (int i = 0; i < basis.length; i++) {
+            int j = basis[i];
+            if (j >= n || limit[i] <= 0)
+                continue;
+            Column c = recipes.get(j);
+            double size = 0;
+            for (double a : c.amount())
+                size = Math.max(size, Math.abs(a));
+            for (int s = 0; s < c.member().length; s++)
+                net[c.member()[s]] += limit[i] * c.amount()[s] / size;
+        }
+        boolean[] up = new boolean[members];
+        boolean any = false;
+        int most = 0;
+        for (int m = 0; m < members; m++) {
+            any |= up[m] = net[m] > TINY;
+            if (net[m] > net[most])
+                most = m;
+        }
+        if (!any)
+            up[most] = true;
+        return up;
+    }
+
+    private static boolean[] all(int members) {
+        boolean[] up = new boolean[members];
+        java.util.Arrays.fill(up, true);
+        return up;
     }
 }

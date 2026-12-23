@@ -25,6 +25,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.entity.player.Inventory;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
@@ -55,6 +56,10 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
     private static final int OK = 0xFF56B4E9, MISSING = 0xFFFF7474, AFFECTED = 0xFFF0A040, CRAFT = 0xFF96ACFF,
             SHARED = 0xFFC890FF, SELECTED = 0xFFC4A8FF, RELATED = 0xFF7864B4, CARD = 0xFF12101C, CARD_EDGE = 0xFF262238,
             MISSING_BG = 0xFF2A1018, MISSING_EDGE = 0xFF783040;
+    /** marks a shortage caused by a loop of patterns (a shape, not only a colour) */
+    private static final String MINED_SIGN = "⇄";
+    /** tooltip width the loop line wraps at */
+    private static final int MINED_WRAP = 220;
     private static final String[] FILTERS = {"all", "missing", "related"};
 
     private final Inventory playerInventory;
@@ -466,7 +471,8 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
             UiKit.box(g, px + 1, py, chipW() - 3, CHIP_H - 1, MISSING_BG, i == hovered ? SELECTED : MISSING_EDGE);
             AEKeyRendering.drawInGui(minecraft, g, px + 2, py, m.key());
             Component amount = m.machine() ? Component.translatable("gui.twinstar.plan.machine")
-                    : Component.translatable("gui.twinstar.plan.missing", PlanUI.shortText(m.amount(), m.key()));
+                    : Component.literal(m.loop().isEmpty() ? "" : MINED_SIGN + " ")
+                    .append(Component.translatable("gui.twinstar.plan.missing", PlanUI.shortText(m.amount(), m.key())));
             int ax = px + chipW() - 5 - UiKit.smallWidth(amount);
             UiKit.small(g, AEKeyRendering.getDisplayName(m.key()), px + 20, py + 5, UiKit.TEXT, Math.max(0, ax - px - 23));
             UiKit.small(g, amount, ax, py + 5, MISSING, UiKit.smallWidth(amount) + 1);
@@ -536,7 +542,7 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
     /** {@link #state} without its words: a sign and a number. */
     private Component sign(PlanView.Row row) {
         if (!row.missing().isEmpty())
-            return PlanUI.coloured(Component.literal("▲ " + PlanUI.shortText(row.missing(), row.key())), MISSING);
+            return PlanUI.coloured(Component.literal(missingSign(row) + " " + PlanUI.shortText(row.missing(), row.key())), MISSING);
         if (row.missingMachine() != null)
             return PlanUI.coloured(Component.literal("▲ ?"), MISSING);
         Component sign = !row.runs().isEmpty()
@@ -548,10 +554,50 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
                 ? Component.empty().append(PlanUI.coloured(Component.literal("◇ "), AFFECTED)).append(sign) : sign;
     }
 
+    /** ▲ for a plain shortage; ⇄ when the item is short only because its patterns go round a loop (see {@link #minedLines}). */
+    private static String missingSign(PlanView.Row row) {
+        return row.mined() ? MINED_SIGN : "▲";
+    }
+
+    /**
+     * Why an item with patterns is missing as itself: the loop its patterns turn it round, in recipe order and closed
+     * back to the start, so the player can see which pattern to change. Nothing for any other item.
+     */
+    private List<Component> minedLines(PlanView view, AEKey key) {
+        List<AEKey> loop = List.of();
+        for (PlanView.Missing m : view.missing())
+            if (m.key().equals(key) && !m.machine())
+                loop = m.loop();
+        if (loop.isEmpty())
+            return List.of();
+        List<Component> lines = new ArrayList<>();
+        lines.add(PlanUI.coloured(Component.literal(MINED_SIGN + " ").append(Component.translatable("gui.twinstar.plan.mined")),
+                PlanUI.LOOP_COLOR));
+        // the names in order, ending where they started; wrapped so a long loop stays inside the screen
+        List<Component> names = new ArrayList<>();
+        for (AEKey k : loop)
+            names.add(AEKeyRendering.getDisplayName(k));
+        if (loop.size() >= PlanView.Missing.MAX_LOOP)
+            names.add(Component.literal("…"));
+        names.add(AEKeyRendering.getDisplayName(loop.get(0)));
+        MutableComponent line = Component.translatable("gui.twinstar.plan.mined.loop");
+        for (int i = 0; i < names.size(); i++) {
+            Component part = i == 0 ? names.get(i) : Component.literal(" → ").append(names.get(i));
+            if (i > 0 && font.width(line) + font.width(part) > MINED_WRAP) {
+                lines.add(PlanUI.coloured(line, PlanUI.LOOP_COLOR));
+                line = Component.literal("  ");
+            }
+            line.append(part);
+        }
+        lines.add(PlanUI.coloured(line, PlanUI.LOOP_COLOR));
+        lines.add(PlanUI.coloured(Component.translatable("gui.twinstar.plan.mined.hint"), UiKit.DIM));
+        return lines;
+    }
+
     /** The one thing to know about a material, with a sign of its own so colour is never the only one. */
     private Component state(PlanView.Row row) {
         if (!row.missing().isEmpty())
-            return PlanUI.coloured(Component.literal("▲").append(Component.translatable("gui.twinstar.plan.missing",
+            return PlanUI.coloured(Component.literal(missingSign(row)).append(Component.translatable("gui.twinstar.plan.missing",
                     PlanUI.shortText(row.missing(), row.key()))), MISSING);
         if (row.missingMachine() != null)
             return PlanUI.coloured(Component.literal("▲").append(Component.translatable("gui.twinstar.plan.machine")), MISSING);
@@ -672,6 +718,7 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
                         PlanUI.coloured(Component.translatable("gui.twinstar.plan.mark.click"), UiKit.DIM));
             } else {
                 lines = new ArrayList<>(PlanUI.rowTooltip(row));
+                lines.addAll(minedLines(view, row.key()));
                 Integer item = graphIndex.get(row.key());
                 if (item != null && affected.get(item))
                     lines.add(PlanUI.coloured(Component.literal("◇ ")
@@ -679,12 +726,16 @@ public class PlanScreen extends AbstractContainerScreen<PlanMenu> implements Key
             }
         } else if ((i = chipAt(mouseX, mouseY)) >= 0) {
             PlanView.Missing m = view.missing().get(i);
-            lines = List.of(AEKeyRendering.getDisplayName(m.key()), PlanUI.coloured(m.machine()
+            lines = new ArrayList<>(List.of(AEKeyRendering.getDisplayName(m.key()), PlanUI.coloured(m.machine()
                     ? Component.translatable("gui.twinstar.plan.machine.tooltip")
-                    : Component.translatable("gui.twinstar.plan.missing", PlanUI.fullText(m.amount(), m.key())), MISSING));
+                    : Component.translatable("gui.twinstar.plan.missing", PlanUI.fullText(m.amount(), m.key())), MISSING)));
+            lines.addAll(minedLines(view, m.key()));
         } else if ((i = traceAt(mouseX, mouseY)) >= 0) {
             PlanView.Row row = rows.get(view.graph().items().get(trace.get(i).item()).key());
-            lines = row == null ? null : PlanUI.rowTooltip(row);
+            if (row != null) {
+                lines = new ArrayList<>(PlanUI.rowTooltip(row));
+                lines.addAll(minedLines(view, row.key()));
+            }
         } else if (UiKit.inside(mouseX, mouseY, targetX(), topPos + 8, leftPos + imageWidth - 45 - targetX(), 16)
                 || UiKit.inside(mouseX, mouseY, leftPos + 8, topPos + imageHeight - FOOT_H, imageWidth - 16, 13)) {
             lines = new ArrayList<>(List.of(AEKeyRendering.getDisplayName(view.target()),

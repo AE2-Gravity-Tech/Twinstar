@@ -5,10 +5,12 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
 import appeng.helpers.patternprovider.PatternProviderLogic;
 import appeng.helpers.patternprovider.PatternProviderLogicHost;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.lumina.twinstar.monitor.Transfers;
 import com.lumina.twinstar.platform.ProviderInputs;
+import com.lumina.twinstar.platform.PushFit;
 import com.lumina.twinstar.usage.TransferSites;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -40,6 +42,14 @@ public abstract class PatternProviderLogicMixin implements com.lumina.twinstar.u
     private void twinstar$handOff(IPatternDetails pattern, KeyCounter[] inputs, CallbackInfoReturnable<Boolean> cir) {
         if (twinstar$buffer != null)
             twinstar$buffer.handedToMachine(inputs);
+    }
+
+    // The last question before materials move into the block beside it.
+    @ModifyExpressionValue(method = "pushPattern", at = @At(value = "INVOKE",
+            target = "Lappeng/helpers/patternprovider/PatternProviderLogic;adapterAcceptsAll(Lappeng/helpers/patternprovider/PatternProviderTarget;[Lappeng/api/stacks/KeyCounter;)Z"),
+            remap = false)
+    private boolean twinstar$fits(boolean accepts, IPatternDetails pattern, KeyCounter[] inputs) {
+        return accepts && PushFit.fits(pattern, inputs, host.getBlockEntity());
     }
 
     @Shadow

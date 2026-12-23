@@ -13,8 +13,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +79,10 @@ public final class TheoryLayer {
      * their recipes stay as conversions. Decided by a rebuild only.
      */
     final BitSet mined = new BitSet();
+    /** the source loop (its members) each mined item came from, for telling players why; replaced, never changed */
+    private Map<Integer, int[]> minedLoops = Map.of();
+    /** how many different loops {@link #minedLoops} holds */
+    private int minedLoopCount;
     /** a pattern was added or removed, or new items appeared, since the last flush */
     private boolean patternsChanged;
     /** the policy cycles of every component, in component order (rebuilt at publish) */
@@ -430,6 +436,8 @@ public final class TheoryLayer {
                 Arrays.copyOf(patBomItems, patterns.size()), Arrays.copyOf(patBomLog, patterns.size()),
                 sccs.toArray(new Scc[0]), units);
         s.workingBytes = workingBytes();
+        s.minedLoops = minedLoops;
+        s.minedLoopCount = minedLoopCount;
         published = s;
         return s;
     }
@@ -713,12 +721,26 @@ public final class TheoryLayer {
      * Which items are mined, from the recipes alone (prices never change it, so stock changes stay
      * incremental). Starting from the raws, everything a pattern makes from items already
      * obtainable is obtainable. What is left is only reachable through loops; the loops among it
-     * that nothing else left feeds are the cause. A loop that grows (1 X → 2 X, seed + dirt →
-     * 2 seeds) stays a growth loop needing a seed; one that does not (raw iron ⇄ raw iron block)
-     * was mined. Both count as obtainable from then on, and the pass goes on until all is settled.
+     * that nothing else left feeds are the cause. What a loop's growth yields (1 X → 2 X, seed + dirt →
+     * 2 seeds) stays a growth loop needing a seed; in a loop that does not grow, the members it only gets back are
+     * mined ({@link #returns}: helium from cooling), else the members it only converts ({@link #conversions}: raw
+     * iron ⇄ raw iron block). Those count as obtainable from then on, and the pass goes on
+     * until all is settled.
      */
     private void computeMined() {
         mined.clear();
+        Map<Integer, int[]> loopOf = new HashMap<>();
+        try {
+            computeMined(loopOf);
+        } finally {
+            minedLoops = Map.copyOf(loopOf);
+            Set<int[]> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
+            distinct.addAll(loopOf.values());
+            minedLoopCount = distinct.size();
+        }
+    }
+
+    private void computeMined(Map<Integer, int[]> loopOf) {
         BitSet ok = new BitSet(items);
         int[] waiting = new int[patterns.size()];
         ArrayDeque<Integer> queue = new ArrayDeque<>();
@@ -748,15 +770,88 @@ public final class TheoryLayer {
             if (loops.isEmpty())
                 return;     // cannot happen: a source that is no loop would have only obtainable inputs
             for (int[] loop : loops) {
-                if (!grows(loop, ok))
-                    for (int m : loop)
-                        mined.set(m);
-                for (int m : loop) {
+                // what the loop only gets back is mined before anything else: a growing part elsewhere in the loop
+                // does not make a return a source
+                int[] seeds = returns(loop);
+                if (seeds.length == 0) {
+                    // a growing loop makes what its growth yields; the rest of it is looked at again on the next pass
+                    int[] grown = grown(loop, ok);
+                    if (grown.length > 0) {
+                        for (int m : grown) {
+                            ok.set(m);
+                            queue.add(m);
+                        }
+                        continue;
+                    }
+                    // what it merely converts is mined; the rest is made from them
+                    seeds = conversions(loop);
+                }
+                if (seeds.length == 0)
+                    seeds = loop;
+                for (int m : seeds) {
+                    mined.set(m);
+                    loopOf.put(m, loop);
                     ok.set(m);
                     queue.add(m);
                 }
             }
         }
+    }
+
+    /**
+     * The members of a loop that no pattern makes as its first output, only gives back beside it: helium from cooling
+     * with liquid helium (500 in, 250 back), acetic acid from acetylating with acetic anhydride. A pattern that gives
+     * back more than it takes of the member itself (1 seed → wheat + 2 seeds) grows it instead. Such a member is a return, not a source: it comes from
+     * stock, and what the loop makes of it (liquid helium) is planned from it as usual.
+     */
+    private int[] returns(int[] loop) {
+        List<Integer> out = new ArrayList<>();
+        for (int m : loop) {
+            boolean returned = producers[m].length > 0;
+            for (int q : producers[m])
+                if (patterns.get(q).outputItem(0) == m || multiplies(patterns.get(q), m)) {
+                    returned = false;
+                    break;
+                }
+            if (returned)
+                out.add(m);
+        }
+        return out.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** One run gives back more of {@code x} than it uses up: 1 seed → wheat + 2 seeds grows the seed, it is no return. */
+    private static boolean multiplies(Pattern p, int x) {
+        Amount in = Amount.ZERO;
+        for (int s = 0; s < p.inputCount(); s++)
+            if (p.inputItem(s) == x && p.inputKind(s) == InputKind.CONSUME)
+                in = in.add(p.inputAmount(s));
+        return in.signum() > 0 && p.outputAmountOf(x).compareTo(in) > 0;
+    }
+
+    /**
+     * The members of a loop that every pattern makes from other members alone (raw iron from a raw iron block, chlorine
+     * from salt). A member with a pattern that also takes something from outside the loop (hydrochloric acid from
+     * chlorine and methane, boric acid from borax and hydrochloric acid) is a real step: marking it mined would price it
+     * by its stock and report its shortage as itself, instead of planning it from the loop's conversions.
+     */
+    private int[] conversions(int[] loop) {
+        Set<Integer> members = new HashSet<>();
+        for (int m : loop)
+            members.add(m);
+        List<Integer> out = new ArrayList<>();
+        for (int m : loop) {
+            boolean inside = true;
+            for (int q : producers[m]) {
+                Pattern p = patterns.get(q);
+                for (int s = 0; s < p.inputCount() && inside; s++)
+                    inside = members.contains(p.inputItem(s));
+                if (!inside)
+                    break;
+            }
+            if (inside)
+                out.add(m);
+        }
+        return out.stream().mapToInt(Integer::intValue).toArray();
     }
 
     private static void obtain(Pattern p, BitSet ok, ArrayDeque<Integer> queue) {
@@ -768,11 +863,12 @@ public final class TheoryLayer {
     }
 
     /**
-     * Does the loop grow ({@link Growth}) with its recipes whose inputs are members or obtainable? Branching loops
-     * (crystal ⇄ block ⇄ cut block ⇄ smooth block) are judged by what they can do, not by one chosen order.
-     * 1 X → 2 X and seed + dirt → 2 seeds grow; raw iron ⇄ raw iron block does not.
+     * The members a growing mix of the loop's recipes (those whose inputs are members or obtainable) ends up with more
+     * of ({@link Growth#grown}); empty when the loop does not grow. Branching loops (crystal ⇄ block ⇄ cut block ⇄
+     * smooth block) are judged by what they can do, not by one chosen order. 1 X → 2 X and seed + dirt → 2 seeds grow;
+     * raw iron ⇄ raw iron block does not.
      */
-    private boolean grows(int[] loop, BitSet ok) {
+    private int[] grown(int[] loop, BitSet ok) {
         Map<Integer, Integer> row = new HashMap<>();
         for (int i = 0; i < loop.length; i++)
             row.put(loop[i], i);
@@ -822,7 +918,14 @@ public final class TheoryLayer {
             }
             columns.add(new Growth.Column(member, amount));
         }
-        return Growth.grows(loop.length, columns, System.nanoTime() + GROWS_NANOS);
+        boolean[] up = Growth.grown(loop.length, columns, System.nanoTime() + GROWS_NANOS);
+        if (up == null)
+            return EMPTY;
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < loop.length; i++)
+            if (up[i])
+                out.add(loop[i]);
+        return out.stream().mapToInt(Integer::intValue).toArray();
     }
 
     /** the longest the test of one loop may take */

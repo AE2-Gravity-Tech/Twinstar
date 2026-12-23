@@ -6,6 +6,8 @@
   "compatibilityLevel": "JAVA_17",
   "mixinPriority": 2000,
   "mixins": [
+    "ItemEntityMixin",
+    "FriendlyByteBufMixin",
     "CraftingServiceMixin",
     "CraftingServiceProbeMixin",
     "CraftingServiceProbeLateMixin",
