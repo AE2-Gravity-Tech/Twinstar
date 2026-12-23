@@ -1021,6 +1021,7 @@ public final class HubState {
                         long room = most > 1 && pushed > 0 ? Math.max(1, prov.maxRuns(details, k - pushed)) : most;
                         long take = most > 1 ? Math.min(Math.min(room, k - pushed), w.batchLimit) : 1;
                         boolean accepted;
+                        boolean partial = false;     // the site took only some of the runs: the rest goes back to the job
                         if (fixed != null) {
                             while (!fixed.reserve(job, pat, take)) {
                                 if (take == 1) {
@@ -1031,10 +1032,16 @@ public final class HubState {
                             }
                             if (outOfStock)
                                 break;
-                            accepted = prov.pushFixed(details, fixed.keys, fixed.amounts, take);
-                            if (accepted)
+                            long took = prov.pushFixedRuns(details, fixed.keys, fixed.amounts, take);
+                            accepted = took > 0;
+                            if (accepted) {
+                                if (took < take) {
+                                    fixed.giveBackRuns(job, pat, took, take);
+                                    take = took;
+                                    partial = true;
+                                }
                                 fixed.releaseCapacity(this, job, pat);
-                            else
+                            } else
                                 fixed.restore(job, pat, fixed.keys.length);
                         } else {
                             var inputs = extractInputs(job, pat, env, null, take);
@@ -1046,10 +1053,17 @@ public final class HubState {
                                 outOfStock = true;
                                 break;
                             }
-                            accepted = prov.push(details, inputs, take);
+                            long took = prov.pushRuns(details, inputs, take);
+                            accepted = took > 0;
                             if (!accepted) {
                                 giveBackStandIns(job, pat, inputs, env);
                                 returnInputs(job, inputs, env);
+                            } else if (took < take) {
+                                var rest = remainder(inputs, take - took, take);
+                                giveBackStandIns(job, pat, rest, env);
+                                returnInputs(job, rest, env);
+                                take = took;
+                                partial = true;
                             }
                         }
                         if (most > 1)
@@ -1057,6 +1071,8 @@ public final class HubState {
                         if (!accepted)
                             break;
                         pushed += take;
+                        if (partial)
+                            break;      // the site is full for now
                     }
                     // cut short by time, the push tells nothing about the machine: its window stays
                     if (!late && most <= 1)
@@ -1110,6 +1126,15 @@ public final class HubState {
                 amounts[s] = unit * runs;
             }
             return true;
+        }
+
+        /** The site took {@code took} of the {@code total} runs reserved: the materials of the others go back. */
+        void giveBackRuns(Job job, Pattern pat, long took, long total) {
+            for (int s = 0; s < keys.length; s++) {
+                long unit = pat.inputAmount(s).longValue();
+                job.inventory.add(pat.inputItem(s), Amount.of(unit * (total - took)));
+                amounts[s] = unit * took;
+            }
         }
 
         void restore(Job job, Pattern pat, int count) {
@@ -1266,6 +1291,24 @@ public final class HubState {
             for (Map.Entry<Key, Long> e : slot.entrySet())
                 job.standIns().giveBack(pat.inputItem(s), env.index().idOf(e.getKey()), Amount.of(e.getValue()));
         }
+    }
+
+    /** The inputs of {@code n} of the {@code total} runs {@code inputs} were taken for (what a site that took fewer gives back). */
+    private static List<@Nullable Map<Key, Long>> remainder(List<@Nullable Map<Key, Long>> inputs, long n, long total) {
+        List<@Nullable Map<Key, Long>> out = new ArrayList<>(inputs.size());
+        for (Map<Key, Long> slot : inputs) {
+            if (slot == null) {
+                out.add(null);
+                continue;
+            }
+            Map<Key, Long> part = new java.util.LinkedHashMap<>();
+            for (Map.Entry<Key, Long> e : slot.entrySet()) {
+                long a = e.getValue();
+                part.put(e.getKey(), a / total * n + (a % total) * n / total);
+            }
+            out.add(part);
+        }
+        return out;
     }
 
     private void returnInputs(Job job, List<@Nullable Map<Key, Long>> inputs, ExecutionEnv env) {

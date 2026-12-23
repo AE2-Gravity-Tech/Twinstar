@@ -4,6 +4,7 @@ import appeng.api.config.CpuSelectionMode;
 import appeng.api.networking.crafting.CraftingJobStatus;
 import appeng.api.networking.crafting.ICraftingCPU;
 import appeng.api.stacks.AEKey;
+import appeng.api.stacks.AEKeyType;
 import appeng.api.stacks.GenericStack;
 import appeng.crafting.CraftingLink;
 import appeng.menu.me.crafting.CraftingStatus;
@@ -23,6 +24,8 @@ import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.ToLongFunction;
 
@@ -76,8 +79,10 @@ public final class TwinStarCpu implements ICraftingCPU {
         AEKey key = service.getIndex().keyOf(job.plan.target);
         if (key == null)
             return null;
+        // like AE2's own CPUs: the progress of every step, not just how many of the final item came back
+        Progress progress = progress(job.snapshot(), pending(job.snapshot()), job.outstanding());
         return new CraftingJobStatus(new GenericStack(key, job.plan.amount.saturatedLong()),
-                job.plan.amount.saturatedLong(), job.delivered().saturatedLong(),
+                progress.start().saturatedLong(), progress.start().sub(progress.remaining()).saturatedLong(),
                 System.nanoTime() - job.startNanos());
     }
 
@@ -151,28 +156,7 @@ public final class TwinStarCpu implements ICraftingCPU {
                 if (!pat.isByproduct(o))
                     waiting.add(pat.outputItem(o));
         }
-        AmountMap pending = new AmountMap();
-        Amount remaining = Amount.ZERO;
-        for (Task t : job.tasks()) {
-            if (t.remaining().signum() <= 0)
-                continue;
-            Pattern p = snap.pattern(t.pattern);
-            for (int o = 0; o < p.outputCount(); o++) {
-                Amount a = p.outputAmount(o).mul(t.remaining());
-                pending.add(p.outputItem(o), a);
-                remaining = remaining.add(a);
-            }
-        }
-        // what machines are still making is not done either: the estimate (AE2 works it out from remaining / done) read
-        // "00:00:00" as soon as every run was dispatched, long before the products came back
-        for (int id : active.keys())
-            remaining = remaining.add(active.get(id));
-        Amount start = Amount.ZERO;
-        for (var e : job.plan.patternTimes.entries()) {
-            Pattern p = snap.pattern(e.getKey());
-            for (int o = 0; o < p.outputCount(); o++)
-                start = start.add(p.outputAmount(o).mul(e.getValue()));
-        }
+        AmountMap pending = pending(snap);
 
         TreeSet<Integer> items = new TreeSet<>();
         for (int i : stored.keys())
@@ -201,9 +185,60 @@ public final class TwinStarCpu implements ICraftingCPU {
                     job.wasUnloaded() && active.get(id).signum() > 0, lacking.get(id).bigValue()));
             entries.add(entry);
         }
-        if (remaining.compareTo(start) > 0)
-            remaining = start;
-        return new CraftingStatus(true, System.nanoTime() - job.startNanos(), remaining.saturatedLong(),
-                start.saturatedLong(), entries, job.isSuspended());
+        Progress progress = progress(snap, pending, active);
+        return new CraftingStatus(true, System.nanoTime() - job.startNanos(), progress.remaining().saturatedLong(),
+                progress.start().saturatedLong(), entries, job.isSuspended());
+    }
+
+    /** What the remaining runs of every step will still make, by item. */
+    private AmountMap pending(Snapshot snap) {
+        AmountMap pending = new AmountMap();
+        for (Task t : job.tasks()) {
+            if (t.remaining().signum() <= 0)
+                continue;
+            Pattern p = snap.pattern(t.pattern);
+            for (int o = 0; o < p.outputCount(); o++)
+                pending.add(p.outputItem(o), p.outputAmount(o).mul(t.remaining()));
+        }
+        return pending;
+    }
+
+    private record Progress(Amount start, Amount remaining) {
+    }
+
+    /**
+     * The job's size and what is left of it, counted the way AE2 counts its own jobs: the outputs of every step, each key
+     * type divided by its units per item (ElapsedTimeTracker does the same). Without that division the mB of the fluids
+     * already made outweighed the items still to make, and the estimate (AE2: elapsed / done * remaining) read 00:00:00.
+     * What machines are still making counts as left: it is not done until the products come back.
+     */
+    private Progress progress(Snapshot snap, AmountMap pending, AmountMap active) {
+        ItemIndex index = service.getIndex();
+        Map<AEKeyType, Amount> started = new HashMap<>();
+        Map<AEKeyType, Amount> left = new HashMap<>();
+        for (var e : job.plan.patternTimes.entries()) {
+            Pattern p = snap.pattern(e.getKey());
+            for (int o = 0; o < p.outputCount(); o++)
+                addByType(started, index, p.outputItem(o), p.outputAmount(o).mul(e.getValue()));
+        }
+        for (int id : pending.keys())
+            addByType(left, index, id, pending.get(id));
+        for (int id : active.keys())
+            addByType(left, index, id, active.get(id));
+        Amount start = inItems(started);
+        return new Progress(start, inItems(left).min(start));
+    }
+
+    private static void addByType(Map<AEKeyType, Amount> into, ItemIndex index, int id, Amount amount) {
+        AEKey key = index.keyOf(id);
+        if (key != null)
+            into.merge(key.getType(), amount, Amount::add);
+    }
+
+    private static Amount inItems(Map<AEKeyType, Amount> byType) {
+        Amount total = Amount.ZERO;
+        for (var e : byType.entrySet())
+            total = total.add(e.getValue().div(Amount.of(Math.max(1, e.getKey().getAmountPerUnit()))));
+        return total;
     }
 }

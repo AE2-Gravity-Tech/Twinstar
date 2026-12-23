@@ -56,4 +56,24 @@ public final class PushBatchers {
         }
         return chosen != null && chosen.push(provider, pattern, inputs, runs);
     }
+
+    /** {@link #push} where a provider may take only some of the runs: how many it took. */
+    public static long pushRuns(ICraftingProvider provider, IPatternDetails pattern, KeyCounter[] inputs, long runs) {
+        if (runs <= 1)
+            return provider.pushPattern(pattern, inputs) ? 1 : 0;
+        PushBatcher chosen = null;
+        long most = 1;
+        for (PushBatcher batcher : BATCHERS) {
+            try {
+                long allowed = batcher.maxRuns(provider, pattern, runs);
+                if (allowed > most) {
+                    most = allowed;
+                    chosen = batcher;
+                }
+            } catch (RuntimeException | LinkageError e) {
+                // outgrown, as in maxRuns
+            }
+        }
+        return chosen == null ? 0 : Math.max(0, Math.min(runs, chosen.pushRuns(provider, pattern, inputs, runs)));
+    }
 }

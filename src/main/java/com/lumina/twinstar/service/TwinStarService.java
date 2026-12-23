@@ -905,7 +905,8 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
             if (snap.pattern(p) != null)
                 patterns++;
         TheoryLayer.FlushStats st = lastFlush;
-        return new TheoryStatus(snap.version(), snap.itemCount(), patterns, snap.sccCount(), isUpToDate(),
+        // the viewer's loop filter shows both kinds: the engine's policy loops and the loops that make items mined
+        return new TheoryStatus(snap.version(), snap.itemCount(), patterns, snap.sccCount() + snap.minedLoopCount(), isUpToDate(),
                 ENGINE.getActiveCount() > 0, pendingPatternChanges.size(), ENGINE.getQueue().size(),
                 st != null ? st.nanos() : 0, st != null && st.rebuilt(), st != null ? System.currentTimeMillis() - lastFlushAt : 0,
                 theoryReport(snap));
