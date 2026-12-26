@@ -1,8 +1,11 @@
 package com.lumina.twinstar.client.emi;
 
+import appeng.api.integrations.emi.EmiStackConverter;
+import appeng.api.integrations.emi.EmiStackConverters;
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
+import appeng.api.stacks.GenericStack;
 import dev.emi.emi.api.stack.EmiIngredient;
 import dev.emi.emi.api.stack.EmiStack;
 import dev.emi.emi.runtime.EmiFavorites;
@@ -28,7 +31,7 @@ public final class EmiBookmarks {
         return EmiReloadManager.isLoaded();
     }
 
-    /** The EMI stack of a key (items and fluids; other keys have no EMI form). */
+    /** The EMI stack of a key (other mods tell AE2 the form of their keys, such as chemicals; null when none did). */
     public static @Nullable EmiStack stack(AEKey key) {
         if (key instanceof AEItemKey item)
             return EmiStack.of(item.toStack());
@@ -37,7 +40,16 @@ public final class EmiBookmarks {
             return EmiStack.of(stack.getFluid(), stack.getTag(), FluidType.BUCKET_VOLUME);
         }
         var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
-        return shown.isEmpty() ? null : EmiStack.of(shown);
+        return shown.isEmpty() ? converted(new GenericStack(key, Math.max(1, key.getAmountPerUnit()))) : EmiStack.of(shown);
+    }
+
+    private static @Nullable EmiStack converted(GenericStack stack) {
+        for (EmiStackConverter converter : EmiStackConverters.getConverters()) {
+            EmiStack shown = converter.getKeyType().isInstance(stack.what()) ? converter.toEmiStack(stack) : null;
+            if (shown != null && !shown.isEmpty())
+                return shown;
+        }
+        return null;
     }
 
     /** The keys that were new among the favourites. */

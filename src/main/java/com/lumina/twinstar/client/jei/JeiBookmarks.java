@@ -1,22 +1,16 @@
 package com.lumina.twinstar.client.jei;
 
-import appeng.api.stacks.AEFluidKey;
-import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
-import mezz.jei.api.constants.VanillaTypes;
-import mezz.jei.api.forge.ForgeTypes;
 import mezz.jei.api.ingredients.ITypedIngredient;
 import mezz.jei.api.runtime.IBookmarkManager;
 import mezz.jei.api.runtime.IIngredientManager;
 import mezz.jei.api.runtime.IJeiRuntime;
-import net.minecraftforge.fluids.FluidType;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.LinkedHashSet;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -33,7 +27,7 @@ public final class JeiBookmarks {
         return JeiCollector.runtime != null;
     }
 
-    /** The keys that were new in the bookmarks (items and fluids; other keys have no JEI form). */
+    /** The keys that were new in the bookmarks (a key JEI has no form for is left out). */
     public static Set<AEKey> add(Collection<AEKey> keys) {
         Set<AEKey> added = new LinkedHashSet<>();
         IJeiRuntime rt = JeiCollector.runtime;
@@ -88,16 +82,11 @@ public final class JeiBookmarks {
     }
 
     private static @Nullable ITypedIngredient<?> typed(IIngredientManager ingredients, AEKey key) {
-        Optional<? extends ITypedIngredient<?>> typed = Optional.empty();
-        if (key instanceof AEItemKey item)
-            typed = ingredients.createTypedIngredient(VanillaTypes.ITEM_STACK, item.toStack());
-        else if (key instanceof AEFluidKey fluid)
-            typed = ingredients.createTypedIngredient(ForgeTypes.FLUID_STACK, fluid.toStack(FluidType.BUCKET_VOLUME));
-        else {
-            var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
-            if (!shown.isEmpty())
-                typed = ingredients.createTypedIngredient(VanillaTypes.ITEM_STACK, shown);
-        }
-        return typed.orElse(null);
+        JeiKeys.Shown<?> shown = JeiKeys.shown(key);
+        return shown == null ? null : typed(ingredients, shown);
+    }
+
+    private static <T> @Nullable ITypedIngredient<T> typed(IIngredientManager ingredients, JeiKeys.Shown<T> shown) {
+        return ingredients.createTypedIngredient(shown.type(), shown.ingredient()).orElse(null);
     }
 }
