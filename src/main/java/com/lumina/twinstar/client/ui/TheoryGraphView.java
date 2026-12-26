@@ -166,7 +166,7 @@ public class TheoryGraphView extends GraphView {
 
     private void rebuild(@Nullable TheoryMap map) {
         // a newer version of the same view
-        boolean sameGraph = shownMap != null && focus == shownFocus && filter == shownFilter;
+        boolean sameGraph = shownMap != null && focus == shownFocus && filter == shownFilter && everything == shownEverything;
         shownMap = map;
         shownFocus = focus;
         shownFilter = filter;
