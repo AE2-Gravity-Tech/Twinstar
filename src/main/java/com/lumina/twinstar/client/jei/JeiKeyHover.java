@@ -1,19 +1,13 @@
 package com.lumina.twinstar.client.jei;
 
-import appeng.api.stacks.AEFluidKey;
-import appeng.api.stacks.AEItemKey;
-import appeng.api.stacks.AEKey;
 import com.lumina.twinstar.client.hover.HoverKeys;
 import com.lumina.twinstar.client.hover.KeyHit;
-import mezz.jei.api.constants.VanillaTypes;
 import mezz.jei.api.gui.builder.IClickableIngredientFactory;
 import mezz.jei.api.gui.handlers.IGlobalGuiHandler;
-import mezz.jei.api.neoforge.NeoForgeTypes;
 import mezz.jei.api.runtime.IClickableIngredient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.Rect2i;
-import net.neoforged.neoforge.fluids.FluidType;
 
 import java.util.Collection;
 import java.util.List;
@@ -40,14 +34,11 @@ final class JeiKeyHover implements IGlobalGuiHandler {
         if (hit == null)
             return Optional.empty();
         Rect2i area = new Rect2i(hit.x(), hit.y(), hit.w(), hit.h());
-        AEKey key = hit.key();
-        if (key instanceof AEItemKey item)
-            return factory.createBuilder(VanillaTypes.ITEM_STACK, item.toStack()).buildWithArea(area);
-        if (key instanceof AEFluidKey fluid)
-            return factory.createBuilder(NeoForgeTypes.FLUID_STACK, fluid.toStack(FluidType.BUCKET_VOLUME)).buildWithArea(area);
-        var shown = com.lumina.twinstar.client.KeyForms.itemOf(key);
-        if (!shown.isEmpty())
-            return factory.createBuilder(VanillaTypes.ITEM_STACK, shown).buildWithArea(area);
-        return Optional.empty();
+        JeiKeys.Shown<?> shown = JeiKeys.shown(hit.key());
+        return shown == null ? Optional.empty() : clickable(factory, shown, area);
+    }
+
+    private static <T> Optional<IClickableIngredient<T>> clickable(IClickableIngredientFactory factory, JeiKeys.Shown<T> shown, Rect2i area) {
+        return factory.createBuilder(shown.type(), shown.ingredient()).buildWithArea(area);
     }
 }
