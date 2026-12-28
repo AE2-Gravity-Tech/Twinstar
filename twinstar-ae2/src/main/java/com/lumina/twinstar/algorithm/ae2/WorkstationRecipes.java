@@ -28,9 +28,9 @@ import java.util.function.Predicate;
  * the black hole finishes it) is a real recipe of that block. A processing pattern holds whatever the
  * player typed into it, so without this one saying "1 dirt → 1000 diamonds" would make diamonds.
  * <p>
- * It is one when some recipe of the block's type has: the pattern's main product as its result, at most
- * the result's amount per run (k runs: k times as much); the pattern's materials covering all the
- * recipe's ingredients k times over (more is only wasted); any other product only what a material leaves
+ * It is one when some recipe of the block's type has: the pattern's main product as its result, exactly
+ * the result's amount per run (k runs: k times as much; less written would lose the rest); the pattern's materials being exactly the
+ * recipe's ingredients k times over (a run uses up all of them, so more would be lost); any other product only what a material leaves
  * behind (an empty bucket), at most as many as those materials. Special recipes (dyed armour, fireworks)
  * and smithing trims say nothing checkable: never.
  */
@@ -104,7 +104,9 @@ public final class WorkstationRecipes {
                 main = o;
         if (main < 0)
             return false;
-        long runs = Math.max(1, -Math.floorDiv(-outputs.get(main).amount(), result.getCount()));
+        long runs = MaterialMatch.runs(outputs.get(main).amount(), result.getCount());
+        if (runs == 0)
+            return false;
         List<Predicate<ItemStack>> needs = new ArrayList<>();
         if (recipe instanceof SmithingRecipe smithing) {
             needs.add(smithing::isTemplateIngredient);
@@ -140,7 +142,7 @@ public final class WorkstationRecipes {
 
     /**
      * Each need {@code runs} times, each from a material that is right for it whatever option of it
-     * comes: a max flow from the needs to the materials (a few nodes, small numbers).
+     * comes ({@link MaterialMatch}).
      */
     private static boolean covers(List<Predicate<ItemStack>> needs, long runs, List<In> inputs) {
         int n = needs.size(), m = inputs.size();
@@ -155,43 +157,9 @@ public final class WorkstationRecipes {
                     }
                 fits[i][j] = all;
             }
-        // nodes: 0 source, 1..n needs, n+1..n+m materials, n+m+1 sink
-        int size = n + m + 2, sink = size - 1;
-        long[][] cap = new long[size][size];
-        for (int i = 0; i < n; i++) {
-            cap[0][1 + i] = runs;
-            for (int j = 0; j < m; j++)
-                if (fits[i][j])
-                    cap[1 + i][1 + n + j] = Long.MAX_VALUE / 4;
-        }
+        long[] amounts = new long[m];
         for (int j = 0; j < m; j++)
-            cap[1 + n + j][sink] = inputs.get(j).amount();
-        long flow = 0, want = runs * n;
-        while (flow < want) {
-            int[] prev = new int[size];
-            java.util.Arrays.fill(prev, -1);
-            prev[0] = 0;
-            java.util.ArrayDeque<Integer> queue = new java.util.ArrayDeque<>();
-            queue.add(0);
-            while (!queue.isEmpty() && prev[sink] < 0) {
-                int u = queue.poll();
-                for (int v = 0; v < size; v++)
-                    if (prev[v] < 0 && cap[u][v] > 0) {
-                        prev[v] = u;
-                        queue.add(v);
-                    }
-            }
-            if (prev[sink] < 0)
-                break;
-            long push = Long.MAX_VALUE;
-            for (int v = sink; v != 0; v = prev[v])
-                push = Math.min(push, cap[prev[v]][v]);
-            for (int v = sink; v != 0; v = prev[v]) {
-                cap[prev[v]][v] -= push;
-                cap[v][prev[v]] += push;
-            }
-            flow += push;
-        }
-        return flow >= want;
+            amounts[j] = inputs.get(j).amount();
+        return MaterialMatch.matches(fits, runs, amounts);
     }
 }
