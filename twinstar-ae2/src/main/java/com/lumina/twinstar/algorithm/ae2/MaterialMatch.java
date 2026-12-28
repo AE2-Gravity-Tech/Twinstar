@@ -1,5 +1,7 @@
 package com.lumina.twinstar.algorithm.ae2;
 
+import org.jetbrains.annotations.Nullable;
+
 /** Whether the materials written in a pattern are those of a recipe (plain numbers, no Minecraft classes). */
 final class MaterialMatch {
     private MaterialMatch() {
@@ -22,6 +24,11 @@ final class MaterialMatch {
      * @param amounts of each material
      */
     static boolean matches(boolean[][] fits, long runs, long[] amounts) {
+        return share(fits, runs, amounts) != null;
+    }
+
+    /** As {@link #matches}: [need][material], how many runs' worth of the need the material supplies; null when they do not match. */
+    static long @Nullable [][] share(boolean[][] fits, long runs, long[] amounts) {
         int n = fits.length, m = amounts.length;
         // nodes: 0 source, 1..n needs, n+1..n+m materials, n+m+1 sink
         int size = n + m + 2, sink = size - 1;
@@ -38,7 +45,7 @@ final class MaterialMatch {
         for (long amount : amounts)
             given = Math.addExact(given, amount);
         if (given != want)
-            return false;
+            return null;
         while (flow < want) {
             int[] prev = new int[size];
             java.util.Arrays.fill(prev, -1);
@@ -64,6 +71,12 @@ final class MaterialMatch {
             }
             flow += push;
         }
-        return flow >= want;
+        if (flow < want)
+            return null;
+        long[][] share = new long[n][m];
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < m; j++)
+                share[i][j] = cap[1 + n + j][1 + i];
+        return share;
     }
 }

@@ -24,7 +24,7 @@ class HubStateTest {
     private final Site site = new Site();
     private final KeyIndex index = new KeyIndex();
     private final ExecutionEnv env = new ExecutionEnv(index, null, null, null, p -> List.of(site), List.of(),
-            null, 0, Long.MAX_VALUE);
+            null, 0, Long.MAX_VALUE, null);
 
     private static final class Site implements PatternSite {
         boolean accept;
@@ -143,7 +143,7 @@ class HubStateTest {
                 return false;
             }
         };
-        hub.cancel(job, new ExecutionEnv(index, full, null, null, p -> List.of(site), List.of(), null, 0, Long.MAX_VALUE));
+        hub.cancel(job, new ExecutionEnv(index, full, null, null, p -> List.of(site), List.of(), null, 0, Long.MAX_VALUE, null));
         // what did not fit waits for room; nothing is still "to be crafted"
         assertEquals(Amount.of(8), job.inventory.get(0));
         assertTrue(job.tasks().isEmpty());

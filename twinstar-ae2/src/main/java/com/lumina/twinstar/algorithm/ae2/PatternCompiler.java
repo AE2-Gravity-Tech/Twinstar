@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>a remaining key equal to the input (the item comes back unchanged) makes the slot a
  *   CONTAINER; a different remaining key (water bucket → bucket, damaged tool) stays CONSUME and the
  *   remainder is added as a byproduct: the pattern does not list it, so it is no route to that item,
- *   but the ledger keeps it for the order's later steps. A hub pattern finished by the black hole takes
- *   the item's own crafting remainder when its pattern gives none (processing patterns never do);</li>
+ *   but the ledger keeps it for the order's later steps. A hub pattern that names a crafting table or the
+ *   like takes what that block's recipe leaves behind ({@link WorkstationCraft});</li>
  *   <li>AE2 patterns carry no durability, so TOOL only comes from adapters;</li>
  *   <li>an output a pattern from an older version marked as only coming with some probability
  *   ({@link OldChances}) is no output: planning never counts on what may not come;</li>
@@ -95,6 +95,27 @@ public final class PatternCompiler {
 
     public void setWorkstationCheck(java.util.function.BiPredicate<IPatternDetails, Item> check) {
         this.workstationCheck = check;
+    }
+
+    /** What a run of a hub pattern naming a crafting table or the like gives besides its product. */
+    public record Leftovers(AEKey product, java.util.Map<AEKey, Long> left) {
+    }
+
+    /** The real recipe's answer for such a pattern; null (what each material leaves by itself counts) by default. */
+    private java.util.function.Function<IPatternDetails, @Nullable Leftovers> workstationLeftovers = details -> null;
+
+    public void setWorkstationLeftovers(java.util.function.Function<IPatternDetails, @Nullable Leftovers> leftovers) {
+        this.workstationLeftovers = leftovers;
+    }
+
+    private Leftovers leftoversOf(IPatternDetails details) {
+        Leftovers real = workstationLeftovers.apply(details);
+        if (real != null)
+            return real;
+        List<GenericStack> materials = new ArrayList<>();
+        for (IPatternDetails.IInput in : details.getInputs())
+            materials.add(new GenericStack(in.getPossibleInputs()[0].what(), Math.multiplyExact(in.getPossibleInputs()[0].amount(), in.getMultiplier())));
+        return new Leftovers(details.getOutputs()[0].what(), WorkstationCraft.ofItems(materials));
     }
 
     /** AE2's own crafting, stonecutting and smithing patterns: AE2 built them from the server's recipe. */
@@ -192,6 +213,23 @@ public final class PatternCompiler {
         boolean subst = false;
         Rational energy = Rational.ZERO;
         List<GenericStack> remainders = new ArrayList<>();
+        // finished by the black hole as a crafting table would: what the recipe leaves (a bucket, a worn tool, a master infusion
+        // crystal itself) comes back; a processing pattern does not say so, or lists it as a product
+        Leftovers workstation = where == PatternLocation.HUB_INTERNAL && !checkedByAe2(details) ? leftoversOf(details) : null;
+        java.util.Map<AEKey, Long> left = workstation == null ? java.util.Map.of() : new java.util.LinkedHashMap<>(workstation.left());
+        java.util.Set<AEKey> notMade = new java.util.HashSet<>();     // listed as products, but only a material that comes back
+        if (workstation != null)
+            for (GenericStack out : details.getOutputs()) {
+                if (out == null || out.what().equals(workstation.product()) || !left.containsKey(out.what()))
+                    continue;
+                boolean material = false;
+                for (IPatternDetails.IInput in : details.getInputs())
+                    material |= in.getPossibleInputs()[0].what().equals(out.what());
+                if (material)
+                    notMade.add(out.what());
+                else
+                    left.computeIfPresent(out.what(), (k, n) -> n > out.amount() ? n - out.amount() : null);
+            }
         int ordinal = -1;
         // AE2 merges identical materials of a processing pattern into one input; a pattern for a machine keeps its slots
         // apart (the same material goes into many places: slots of the GUI, or one input bus each, in order)
@@ -229,12 +267,9 @@ public final class PatternCompiler {
             if (alts.length > 0)
                 subst = true;
             AEKey rest = in.getRemainingKey(key);
-            if (rest == null && where == PatternLocation.HUB_INTERNAL && key instanceof AEItemKey item) {
-                // finished by the black hole as a crafting table would: what crafting leaves of the item (a
-                // master infusion crystal leaves itself) comes back; a processing pattern does not say so
-                net.minecraft.world.item.ItemStack left = item.toStack().getCraftingRemainingItem();
-                if (!left.isEmpty())
-                    rest = AEItemKey.of(left);
+            if (left.getOrDefault(key, 0L) >= amount) {
+                rest = key;
+                left.computeIfPresent(key, (k, n) -> n > amount ? n - amount : null);
             }
             int role = roles != null ? roles.roleOf(key) : PatternInputRoles.NORMAL;
             // a catalyst or a tool is not used up: a container's way, one copy is enough and it comes back
@@ -272,6 +307,8 @@ public final class PatternCompiler {
         }
         PatternDispatchDone dispatchDone = PatternComponents.PATTERN_DISPATCH_DONE.get(details.getDefinition());
         for (GenericStack out : details.getOutputs()) {
+            if (out != null && notMade.contains(out.what()))
+                continue;
             if (maybe != null && maybe.has(out.what()))
                 continue;
             b.output(index.idOf(out.what()), Amount.of(out.amount()));
@@ -282,6 +319,7 @@ public final class PatternCompiler {
             if (outGuiSlots != null && outGuiSlots.slotOf(out.what()) > 0)
                 b.outputGuiSlot(index.idOf(out.what()), outGuiSlots.slotOf(out.what()));
         }
+        left.forEach((what, n) -> remainders.add(new GenericStack(what, n)));
         for (GenericStack r : remainders)
             b.byproduct(index.idOf(r.what()), r.amount());
         if (ignoreNbt != null && machine != null)
