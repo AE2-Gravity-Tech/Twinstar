@@ -9,7 +9,7 @@ public final class ExecutionSettings {
     private static volatile long forcedIdleSeconds = 30 * 60;
     private static volatile int maxForcedJobs = 4;
     private static volatile boolean cpuReport = true;
-    private static volatile boolean realCrafting;
+    private static volatile boolean realCrafting = true;
 
     private ExecutionSettings() {
     }

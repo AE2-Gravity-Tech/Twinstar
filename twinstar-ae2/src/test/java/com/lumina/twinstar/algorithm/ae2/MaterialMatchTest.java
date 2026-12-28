@@ -52,6 +52,12 @@ class MaterialMatchTest {
     }
 
     @Test
+    void theSharesFillEveryNeedAndUseUpEveryMaterial() {
+        long[][] share = MaterialMatch.share(new boolean[][]{{true, true}, {true, false}}, 3, new long[]{5, 1});
+        assertArrayEquals(new long[][]{{2, 1}, {3, 0}}, share);
+    }
+
+    @Test
     void aMaterialOnlyOneNeedTakesIsLeftForIt() {
         // need 0 takes either, need 1 only the first
         boolean[][] fits = {{true, true}, {true, false}};
