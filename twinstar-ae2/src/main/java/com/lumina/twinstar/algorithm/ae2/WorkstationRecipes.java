@@ -4,7 +4,6 @@ import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
-import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.TagKey;
@@ -18,9 +17,13 @@ import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.SmithingRecipe;
 import net.minecraft.world.item.crafting.SmithingTrimRecipe;
+import net.minecraft.world.level.Level;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 /**
@@ -28,10 +31,10 @@ import java.util.function.Predicate;
  * the black hole finishes it) is a real recipe of that block. A processing pattern holds whatever the
  * player typed into it, so without this one saying "1 dirt → 1000 diamonds" would make diamonds.
  * <p>
- * It is one when some recipe of the block's type has: the pattern's main product as its result, at most
- * the result's amount per run (k runs: k times as much); the pattern's materials covering all the
- * recipe's ingredients k times over (more is only wasted); any other product only what a material leaves
- * behind (an empty bucket), at most as many as those materials. Special recipes (dyed armour, fireworks)
+ * It is one when some recipe of the block's type has: the pattern's main product as its result, exactly
+ * the result's amount per run (k runs: k times as much; less written would lose the rest); the pattern's materials being exactly the
+ * recipe's ingredients k times over (a run uses up all of them, so more would be lost); any other product only what the recipe
+ * leaves behind (an empty bucket), at most as many. Special recipes (dyed armour, fireworks)
  * and smithing trims say nothing checkable: never.
  */
 public final class WorkstationRecipes {
@@ -52,97 +55,96 @@ public final class WorkstationRecipes {
         return item.builtInRegistryHolder().is(NO_MACHINE);
     }
 
-    /** {@link #matches(Item, List, List, RecipeManager, RegistryAccess)} for a pattern as AE2 decoded it. */
-    public static boolean matches(Item machine, IPatternDetails details, RecipeManager recipes, RegistryAccess registries) {
+    /** {@link #find(Item, List, List, Level)} for a pattern as AE2 decoded it. */
+    public static @Nullable WorkstationCraft find(Item machine, IPatternDetails details, Level level) {
         List<In> ins = new ArrayList<>();
         for (IPatternDetails.IInput in : details.getInputs()) {
             GenericStack[] possible = in.getPossibleInputs();
             if (possible.length == 0)
-                return false;
+                return null;
             List<AEKey> options = new ArrayList<>();
             for (GenericStack g : possible)
                 options.add(g.what());
             ins.add(new In(options, Math.multiplyExact(possible[0].amount(), in.getMultiplier())));
         }
-        return matches(machine, ins, details.getOutputs(), recipes, registries);
+        return find(machine, ins, details.getOutputs(), level);
     }
 
-    public static boolean matches(Item machine, List<In> inputs, List<GenericStack> outputs, RecipeManager recipes,
-                                  RegistryAccess registries) {
+    /** The recipe of the block that the pattern is; null when it is none. */
+    public static @Nullable WorkstationCraft find(Item machine, List<In> inputs, List<GenericStack> outputs, Level level) {
         if (outputs.isEmpty() || inputs.isEmpty())
-            return false;
-        try {
-            if (machine == Items.STONECUTTER) {
-                for (RecipeHolder<?> h : recipes.getAllRecipesFor(RecipeType.STONECUTTING))
-                    if (check(h.value(), inputs, outputs, registries))
-                        return true;
-            } else if (machine == Items.SMITHING_TABLE) {
-                for (RecipeHolder<?> h : recipes.getAllRecipesFor(RecipeType.SMITHING))
-                    if (check(h.value(), inputs, outputs, registries))
-                        return true;
-            } else if (machine == Items.CRAFTING_TABLE || machine.builtInRegistryHolder().is(CRAFTING_TABLES)) {
-                for (RecipeHolder<?> h : recipes.getAllRecipesFor(RecipeType.CRAFTING))
-                    if (check(h.value(), inputs, outputs, registries))
-                        return true;
+            return null;
+        RecipeManager recipes = level.getRecipeManager();
+        List<? extends RecipeHolder<?>> candidates;
+        if (machine == Items.STONECUTTER)
+            candidates = recipes.getAllRecipesFor(RecipeType.STONECUTTING);
+        else if (machine == Items.SMITHING_TABLE)
+            candidates = recipes.getAllRecipesFor(RecipeType.SMITHING);
+        else if (machine == Items.CRAFTING_TABLE || machine.builtInRegistryHolder().is(CRAFTING_TABLES))
+            candidates = recipes.getAllRecipesFor(RecipeType.CRAFTING);
+        else
+            return null;    // a loom, a cartography table
+        for (RecipeHolder<?> h : candidates) {
+            try {
+                WorkstationCraft craft = check(h.value(), inputs, outputs, level);
+                if (craft != null)
+                    return craft;
+            } catch (RuntimeException e) {
+                // a mod's recipe that cannot answer outside its machine: not one we can vouch for
             }
-        } catch (RuntimeException e) {
-            // a mod's recipe that cannot answer outside its machine: not one we can vouch for
         }
-        return false;   // a loom, a cartography table, or no recipe like it
+        return null;
     }
 
-    private static boolean check(Recipe<?> recipe, List<In> inputs, List<GenericStack> outputs, RegistryAccess registries) {
+    private static @Nullable WorkstationCraft check(Recipe<?> recipe, List<In> inputs, List<GenericStack> outputs, Level level) {
         if (recipe.isSpecial() || recipe instanceof SmithingTrimRecipe)
-            return false;
-        ItemStack result = recipe.getResultItem(registries);
+            return null;
+        ItemStack result = recipe.getResultItem(level.registryAccess());
         if (result.isEmpty())
-            return false;
+            return null;
+        Map<AEKey, Long> extras = new LinkedHashMap<>();
+        for (GenericStack out : outputs)
+            extras.merge(out.what(), out.amount(), Math::addExact);
         // the main product: the recipe's result, so many runs of it
-        int main = -1;
-        for (int o = 0; o < outputs.size() && main < 0; o++)
-            if (outputs.get(o).what() instanceof AEItemKey k && k.matches(result))
-                main = o;
-        if (main < 0)
-            return false;
-        long runs = Math.max(1, -Math.floorDiv(-outputs.get(main).amount(), result.getCount()));
+        AEItemKey product = AEItemKey.of(result);
+        Long written = extras.remove(product);
+        long runs = written == null ? 0 : MaterialMatch.runs(written, result.getCount());
+        if (runs == 0)
+            return null;
         List<Predicate<ItemStack>> needs = new ArrayList<>();
+        List<Integer> places = new ArrayList<>();
         if (recipe instanceof SmithingRecipe smithing) {
             needs.add(smithing::isTemplateIngredient);
             needs.add(smithing::isBaseIngredient);
             needs.add(smithing::isAdditionIngredient);
+            places.addAll(List.of(0, 1, 2));
         } else {
-            for (Ingredient ing : recipe.getIngredients())
-                if (!ing.isEmpty())
-                    needs.add(ing);
+            List<Ingredient> list = recipe.getIngredients();
+            for (int i = 0; i < list.size(); i++)
+                if (!list.get(i).isEmpty()) {
+                    needs.add(list.get(i));
+                    places.add(i);
+                }
         }
-        if (needs.isEmpty() || !covers(needs, runs, inputs))
-            return false;
-        // anything else that comes out: only what a material leaves behind
-        for (int o = 0; o < outputs.size(); o++) {
-            if (o == main)
-                continue;
-            GenericStack extra = outputs.get(o);
-            long from = 0;
-            for (In in : inputs)
-                for (AEKey opt : in.options())
-                    if (opt instanceof AEItemKey item) {
-                        ItemStack left = item.toStack().getCraftingRemainingItem();
-                        if (!left.isEmpty() && extra.what() instanceof AEItemKey k && k.matches(left)) {
-                            from += in.amount() * left.getCount();
-                            break;
-                        }
-                    }
-            if (extra.amount() > from)
-                return false;
+        long[][] share = needs.isEmpty() ? null : share(needs, runs, inputs);
+        if (share == null)
+            return null;
+        WorkstationCraft craft = new WorkstationCraft(recipe, product, written, WorkstationCraft.cells(recipe, places), share);
+        // anything else that comes out: only what the recipe leaves behind
+        if (!extras.isEmpty()) {
+            Map<AEKey, Long> left = craft.leftoversAsWritten(inputs.stream().map(in -> new GenericStack(in.options().get(0), in.amount())).toList(), level);
+            for (Map.Entry<AEKey, Long> extra : extras.entrySet())
+                if (extra.getValue() > left.getOrDefault(extra.getKey(), 0L))
+                    return null;
         }
-        return true;
+        return craft;
     }
 
     /**
      * Each need {@code runs} times, each from a material that is right for it whatever option of it
-     * comes: a max flow from the needs to the materials (a few nodes, small numbers).
+     * comes ({@link MaterialMatch}).
      */
-    private static boolean covers(List<Predicate<ItemStack>> needs, long runs, List<In> inputs) {
+    private static long @Nullable [][] share(List<Predicate<ItemStack>> needs, long runs, List<In> inputs) {
         int n = needs.size(), m = inputs.size();
         boolean[][] fits = new boolean[n][m];
         for (int i = 0; i < n; i++)
@@ -155,43 +157,9 @@ public final class WorkstationRecipes {
                     }
                 fits[i][j] = all;
             }
-        // nodes: 0 source, 1..n needs, n+1..n+m materials, n+m+1 sink
-        int size = n + m + 2, sink = size - 1;
-        long[][] cap = new long[size][size];
-        for (int i = 0; i < n; i++) {
-            cap[0][1 + i] = runs;
-            for (int j = 0; j < m; j++)
-                if (fits[i][j])
-                    cap[1 + i][1 + n + j] = Long.MAX_VALUE / 4;
-        }
+        long[] amounts = new long[m];
         for (int j = 0; j < m; j++)
-            cap[1 + n + j][sink] = inputs.get(j).amount();
-        long flow = 0, want = runs * n;
-        while (flow < want) {
-            int[] prev = new int[size];
-            java.util.Arrays.fill(prev, -1);
-            prev[0] = 0;
-            java.util.ArrayDeque<Integer> queue = new java.util.ArrayDeque<>();
-            queue.add(0);
-            while (!queue.isEmpty() && prev[sink] < 0) {
-                int u = queue.poll();
-                for (int v = 0; v < size; v++)
-                    if (prev[v] < 0 && cap[u][v] > 0) {
-                        prev[v] = u;
-                        queue.add(v);
-                    }
-            }
-            if (prev[sink] < 0)
-                break;
-            long push = Long.MAX_VALUE;
-            for (int v = sink; v != 0; v = prev[v])
-                push = Math.min(push, cap[prev[v]][v]);
-            for (int v = sink; v != 0; v = prev[v]) {
-                cap[prev[v]][v] -= push;
-                cap[v][prev[v]] += push;
-            }
-            flow += push;
-        }
-        return flow >= want;
+            amounts[j] = inputs.get(j).amount();
+        return MaterialMatch.share(fits, runs, amounts);
     }
 }

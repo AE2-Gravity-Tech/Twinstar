@@ -41,7 +41,7 @@ public final class VanillaRecipeJudge implements RecipeJudge {
                 return false;
             outs.add(new GenericStack(ae, out.amount()));
         }
-        return WorkstationRecipes.matches(item, ins, outs, level.getRecipeManager(), level.registryAccess());
+        return WorkstationRecipes.find(item, ins, outs, level) != null;
     }
 
     private static Item itemOf(Key machine) {

@@ -487,7 +487,10 @@ public final class HubState {
                 }
             }
             if (pat.where == PatternLocation.HUB_INTERNAL) {
-                if (!realRun(job, pat, n, env)) {
+                Amount real = realRun(job, pat, n, env);
+                if (real.signum() > 0) {
+                    n = real;
+                } else {
                     consume(job, pat, n);
                     produce(job, pat, n);   // later tasks may become ready within this tick
                 }
@@ -687,27 +690,33 @@ public final class HubState {
      * held (a stand-in as well as the item the pattern names), runs that use the same items are made together, and the products and
      * what the recipe leaves behind (a worn tool, a bucket) are what the recipe says, not what the pattern was written with.
      *
-     * @return false when this is not possible (no real crafting here, or not a crafting pattern); nothing was changed then
+     * @return the runs made: all, or some when each has to be made by itself; ZERO when this is not possible (no real crafting here,
+     * or not a crafting pattern), and nothing was changed then
      */
-    private boolean realRun(Job job, Pattern pat, Amount n, ExecutionEnv env) {
+    private Amount realRun(Job job, Pattern pat, Amount n, ExecutionEnv env) {
         RealCrafting crafting = env.crafting();
-        if (crafting == null || pat.source() == null || !crafting.handles(pat.source()) || n.compareTo(1_000_000L) > 0)
-            return false;
+        if (crafting == null || pat.source() == null || !crafting.handles(pat.source()))
+            return Amount.ZERO;
         int slots = pat.inputCount();
         // one run with the items the pattern names tells which slots wear (the recipe gives the same tool back, worn)
         int[] probe = new int[slots];
         for (int s = 0; s < slots; s++)
             probe[s] = pat.inputItem(s);
-        RealCrafting.Outcome first = crafting.craft(pat.source(), probe);
+        RealCrafting.Outcome first = withoutKept(pat, crafting.craft(pat.source(), probe));
         if (first == null)
-            return false;
+            return Amount.ZERO;
         boolean[] wears = new boolean[slots];
         boolean any = false;
         for (int s = 0; s < slots; s++)
             if (pat.inputKind(s) == InputKind.CONSUME && pat.inputAmount(s).compareTo(1L) == 0 && crafting.worn(probe[s], first) >= 0)
                 any = wears[s] = true;
-        if (any && n.compareTo(20_000L) <= 0)
-            return realRunWorn(job, pat, n, env, wears);
+        if (any) {
+            Amount some = n.min(WORN_RUNS);
+            realRunWorn(job, pat, some, env, wears);
+            return some;
+        }
+        if (n.compareTo(1_000_000L) > 0)
+            return Amount.ZERO;
         // per slot: pieces of (item, how many runs use it); a slot that is not used up shows the item the pattern names
         List<List<StandIns.Take>> pieces = new ArrayList<>();
         Amount[] left = new Amount[slots];
@@ -749,7 +758,7 @@ public final class HubState {
             }
             if (broke || chunk.signum() <= 0)
                 break;
-            RealCrafting.Outcome made = crafting.craft(pat.source(), items);
+            RealCrafting.Outcome made = withoutKept(pat, crafting.craft(pat.source(), items));
             if (debug != null)
                 debug.accept("[雙星] " + (made == null ? "真合成沒找到配方，改用樣板寫的結果：" : "真合成 ×" + chunk + "：") + nameOf(pat, env));
             if (made == null) {
@@ -773,7 +782,32 @@ public final class HubState {
         }
         if (remaining.signum() > 0)
             produce(job, pat, remaining);     // what could not be run for real: the pattern's own outputs
-        return true;
+        return n;
+    }
+
+    /** The most runs with a wearing tool made in one go (some 50 ms); the rest follows while the tick's time lasts, then next tick. */
+    private static final Amount WORN_RUNS = Amount.of(1_000);
+
+    /**
+     * What a run adds to the job: the recipe also gives back what the pattern does not use up (a master infusion crystal), but that
+     * copy never left the job, so adding it would make another one each run.
+     */
+    private static RealCrafting.@Nullable Outcome withoutKept(Pattern pat, RealCrafting.@Nullable Outcome made) {
+        if (made == null)
+            return null;
+        Amount[] amounts = made.amounts().clone();
+        for (int s = 0; s < pat.inputCount(); s++) {
+            if (pat.inputKind(s) == InputKind.CONSUME)
+                continue;
+            Amount kept = pat.inputAmount(s);
+            for (int i = 0; i < amounts.length && kept.signum() > 0; i++)
+                if (made.items()[i] == pat.inputItem(s)) {
+                    Amount back = amounts[i].min(kept);
+                    amounts[i] = amounts[i].sub(back);
+                    kept = kept.sub(back);
+                }
+        }
+        return new RealCrafting.Outcome(made.items(), amounts);
     }
 
     /**
@@ -781,7 +815,7 @@ public final class HubState {
      * the one tool is used again and again until the recipe leaves none, and only then is another taken, as a player at a crafting table
      * would do. What is made and left behind is as the recipe says each time.
      */
-    private boolean realRunWorn(Job job, Pattern pat, Amount n, ExecutionEnv env, boolean[] wears) {
+    private void realRunWorn(Job job, Pattern pat, Amount n, ExecutionEnv env, boolean[] wears) {
         RealCrafting crafting = env.crafting();
         int slots = pat.inputCount();
         // the other slots give up their items run by run, as in realRun
@@ -840,7 +874,7 @@ public final class HubState {
             }
             if (short_)
                 break;
-            RealCrafting.Outcome outcome = crafting.craft(pat.source(), items);
+            RealCrafting.Outcome outcome = withoutKept(pat, crafting.craft(pat.source(), items));
             boolean[] kept = new boolean[outcome == null ? 0 : outcome.items().length];
             for (int s = 0; s < slots; s++)
                 if (wears[s]) {
@@ -869,7 +903,6 @@ public final class HubState {
             debug.accept("[雙星] 真合成（工具連續磨損）×" + done + "：" + nameOf(pat, env));
         if (done < total)
             produce(job, pat, Amount.of(total - done));     // what could not be run for real: the pattern's own outputs
-        return true;
     }
 
     private void consume(Job job, Pattern pat, Amount n) {
