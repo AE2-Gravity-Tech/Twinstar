@@ -9,6 +9,7 @@ public final class ExecutionSettings {
     private static volatile long forcedIdleSeconds = 30 * 60;
     private static volatile int maxForcedJobs = 4;
     private static volatile boolean cpuReport = true;
+    private static volatile boolean realCrafting = true;
 
     private ExecutionSettings() {
     }
@@ -27,6 +28,15 @@ public final class ExecutionSettings {
     /** Whether the server measures and sends the memory and speed panel of the crafting status screens. */
     public static void setCpuReport(boolean on) {
         cpuReport = on;
+    }
+
+    /** Whether crafting patterns the hub finishes itself run their real recipe (what the recipe makes and leaves behind). */
+    public static void setRealCrafting(boolean on) {
+        realCrafting = on;
+    }
+
+    public static boolean realCrafting() {
+        return realCrafting;
     }
 
     public static boolean cpuReport() {

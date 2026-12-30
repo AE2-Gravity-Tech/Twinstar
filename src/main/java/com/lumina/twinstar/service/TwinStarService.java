@@ -193,6 +193,33 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
     /** Patterns naming a crafting table or the like, and whether each is that block's real recipe. */
     private final Map<IPatternDetails, Boolean> workstationChecked = new java.util.WeakHashMap<>();
 
+    /** The recipes behind the hub's patterns that name a crafting table or the like; anew when the recipes were reloaded. */
+    private final Map<IPatternDetails, java.util.Optional<com.lumina.twinstar.algorithm.ae2.WorkstationCraft>> workstationCrafts = new java.util.WeakHashMap<>();
+    private @Nullable Object workstationCraftsOf;
+
+    private com.lumina.twinstar.algorithm.ae2.@Nullable WorkstationCraft workstationCraft(IPatternDetails details, net.minecraft.world.level.Level level) {
+        if (workstationCraftsOf != level.getRecipeManager()) {
+            workstationCrafts.clear();
+            workstationCraftsOf = level.getRecipeManager();
+        }
+        return workstationCrafts.computeIfAbsent(details, d -> {
+            net.minecraft.world.item.Item machine = com.lumina.twinstar.api.PatternMachines.of(d.getDefinition());
+            return java.util.Optional.ofNullable(machine == null || !com.lumina.twinstar.algorithm.ae2.WorkstationRecipes.isWorkstation(machine) ? null
+                    : com.lumina.twinstar.algorithm.ae2.WorkstationRecipes.find(machine, d, level));
+        }).orElse(null);
+    }
+
+    private com.lumina.twinstar.algorithm.ae2.PatternCompiler.@Nullable Leftovers workstationLeftovers(IPatternDetails details) {
+        var server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+        var craft = server == null ? null : workstationCraft(details, server.overworld());
+        if (craft == null)
+            return null;
+        List<appeng.api.stacks.GenericStack> materials = new ArrayList<>();
+        for (IPatternDetails.IInput in : details.getInputs())
+            materials.add(new appeng.api.stacks.GenericStack(in.getPossibleInputs()[0].what(), in.getPossibleInputs()[0].amount() * in.getMultiplier()));
+        return new com.lumina.twinstar.algorithm.ae2.PatternCompiler.Leftovers(craft.product(), craft.leftoversAsWritten(materials, server.overworld()));
+    }
+
     private boolean isWorkstationRecipe(IPatternDetails details, net.minecraft.world.item.Item machine) {
         return workstationChecked.computeIfAbsent(details, d -> {
             var server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
@@ -513,6 +540,7 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
         craftableIndex = null;
         compiler.setVariants(this::variantsOf, this::craftableOf);
         compiler.setWorkstationCheck(this::isWorkstationRecipe);
+        compiler.setWorkstationLeftovers(this::workstationLeftovers);
         compiler.setVirtualKeys(com.lumina.twinstar.algorithm.ae2.VirtualKeys::isVirtual);
 
         Map<IPatternDetails, Compiled> now = new HashMap<>();
@@ -1128,13 +1156,22 @@ public final class TwinStarService implements ITwinStarService, IGridServiceProv
 
     // ───────────────────────────── queries ─────────────────────────────
 
+    /** The real recipes of crafting patterns the hub finishes itself (unless the mod's config turns it off). */
+    private @Nullable com.lumina.twinstar.algorithm.execution.RealCrafting realCrafting() {
+        if (!ExecutionSettings.realCrafting() || grid.getPivot() == null)
+            return null;
+        net.minecraft.server.level.ServerLevel level = grid.getPivot().getLevel();
+        return new AeRealCrafting(index, level, details -> workstationCraft(details, level));
+    }
+
     private ExecutionEnv env() {
         ITwinStarHost host = getHost();
         CraftingService crafting = (CraftingService) grid.getCraftingService();
         BigInteger p = getParallelism();
         Amount parallelism = p == null ? null : Amount.of(p.max(BigInteger.ONE));
         return new ExecutionEnv(index, store(), com.lumina.twinstar.platform.Ae2Adapters.power(energy), host != null ? host.getHostEnergySource() : null,
-                com.lumina.twinstar.platform.Ae2Adapters.sites(crafting::getProviders, hub.dispatchMeter()), allAccess(), parallelism, System.nanoTime(), TICK_BUDGET_NANOS);
+                com.lumina.twinstar.platform.Ae2Adapters.sites(crafting::getProviders, hub.dispatchMeter()), allAccess(), parallelism, System.nanoTime(), TICK_BUDGET_NANOS,
+                realCrafting());
     }
 
     /**
